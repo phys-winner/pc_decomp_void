@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -52,6 +53,7 @@ def main():
         header, flags=re.M)
     assert count == 1
     (out / 'runtime-fixture.h').write_text(header)
+    shutil.copyfile(ROOT/'android/runtime/instruction_math.h',out/'instruction_math.h')
     image = Image(ROOT / 'generated/input/RendererD3D.dll')
     constants = '\n'.join('    if(va == 0x%xu) { static uint32_t value = 0x%xu; return &value; }' % (va, image.u32(va))
         for va in (0x162ec320, 0x162ec35c, 0x162ec3ec, 0x162d2f24, 0x162d2a64))

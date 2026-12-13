@@ -11,12 +11,9 @@ import tempfile
 from test_launcher_unpack import write_zip
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-from toolchain import SDK, JAVA_HOME
-
 SOURCE = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT
-JAVA = JAVA_HOME / "bin"
-ANDROID = SDK / "platforms/android-36/android.jar"
+JAVA = Path(os.environ.get("JAVA_HOME", "C:/Portable/jdk-24.0.1")) / "bin"
+ANDROID = Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platforms/android-37.2/android.jar"
 (ROOT / "build").mkdir(exist_ok=True)
 OUT = Path(tempfile.mkdtemp(prefix="import-safety-", dir=ROOT / "build"))
 APP = SOURCE / "android/app/src/org/thevoid/port"

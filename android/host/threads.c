@@ -5,7 +5,11 @@
  * releases the machine around the wait (void_blocking_begin/end), and lifted
  * loops hand it over periodically (recomp_yield_hook), as native32 did on
  * Windows. The lock is a FIFO ticket lock so a yield really passes the
- * machine to a waiting thread instead of re-acquiring it immediately. */
+ * machine to a waiting thread instead of re-acquiring it immediately.
+ * Each waiter sleeps on its own condition; a hand-off signals only the
+ * thread that holds the next ticket. VOID_LEGACY_WAKE=1 restores the
+ * single broadcast (BioShock 93836a57 / 060a2f94, measured there as the
+ * shared-condition herd). */
 #define _GNU_SOURCE
 #include "host.h"
 #include <errno.h>
@@ -36,6 +40,8 @@ struct void_thread {
     pthread_t pt;
     void *tp;                        /* the host thread's thread pointer */
     struct void_thread *next_thread;   /* every guest thread, for TLS slot resets */
+    pthread_cond_t machine_cond;     /* this thread's machine-ticket wait */
+    pthread_cond_t cs_cond_self;     /* this thread's critical-section wait */
 };
 
 static struct void_thread *all_threads;
@@ -47,6 +53,54 @@ static void_thread *machine_owner;
 static pthread_mutex_t mlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mcond = PTHREAD_COND_INITIALIZER;
 static uint64_t ticket_next, ticket_serving;
+/* VOID_LEGACY_WAKE=1: every machine hand-off broadcasts mcond, as before
+ * the per-ticket signal. Cached so the uncontended path stays one load. */
+static int wake_legacy = -1;
+static int legacy_wake(void)
+{
+    int value = __atomic_load_n(&wake_legacy, __ATOMIC_RELAXED);
+    if (value < 0) {
+        const char *env = getenv("VOID_LEGACY_WAKE");
+        value = env && *env == '1';
+        __atomic_store_n(&wake_legacy, value, __ATOMIC_RELAXED);
+    }
+    return value;
+}
+
+typedef struct machine_waiter {
+    struct machine_waiter *next;
+    uint64_t ticket;
+    pthread_cond_t *cond;
+} machine_waiter;
+static machine_waiter *machine_waiters;   /* guarded by mlock */
+
+/* mlock held: wake the thread whose ticket is now being served. */
+static void machine_wake_turn_locked(void)
+{
+    if (legacy_wake()) { pthread_cond_broadcast(&mcond); return; }
+    for (machine_waiter *waiter = machine_waiters; waiter; waiter = waiter->next) {
+        if (waiter->ticket == ticket_serving) { pthread_cond_signal(waiter->cond); return; }
+    }
+}
+
+/* mlock held. The waiter is linked before it sleeps, so a hand-off that
+ * runs after registration cannot lose the wake: either the ticket is
+ * already being served and the loop does not wait, or the signal arrives
+ * while this thread is in pthread_cond_wait. */
+static void machine_wait_turn_locked(uint64_t ticket)
+{
+    pthread_cond_t local;
+    int use_local = !legacy_wake() && !t_self;
+    if (use_local && pthread_cond_init(&local, NULL)) void_fatal("machine wait condition failed");
+    machine_waiter self = { machine_waiters, ticket,
+                            legacy_wake() ? &mcond : t_self ? &t_self->machine_cond : &local };
+    machine_waiters = &self;
+    while (self.ticket != ticket_serving) pthread_cond_wait(self.cond, &mlock);
+    for (machine_waiter **link = &machine_waiters; *link; link = &(*link)->next)
+        if (*link == &self) { *link = self.next; break; }
+    if (use_local) pthread_cond_destroy(&local);
+}
+
 static uint32_t next_thread_id = 0x104;
 static uint32_t peb_va;
 static uint8_t tls_used[TLS_SLOTS];
@@ -70,7 +124,7 @@ static void machine_acquire(void)
     uint64_t ticket = ticket_next++;
     if (ticket != ticket_serving) {
         uint64_t start = now_ns();
-        while (ticket != ticket_serving) pthread_cond_wait(&mcond, &mlock);
+        machine_wait_turn_locked(ticket);
         t_lock_wait_ns += now_ns() - start;
     }
     pthread_mutex_unlock(&mlock);
@@ -80,7 +134,7 @@ static void machine_release(void)
 {
     pthread_mutex_lock(&mlock);
     ++ticket_serving;
-    pthread_cond_broadcast(&mcond);
+    machine_wake_turn_locked();
     pthread_mutex_unlock(&mlock);
 }
 
@@ -109,6 +163,8 @@ static void_thread *thread_new(uint32_t guest_stack)
 {
     void_thread *t = (void_thread *)calloc(1, sizeof *t);
     if (!t) void_fatal("thread allocation failed");
+    if (pthread_cond_init(&t->machine_cond, NULL) || pthread_cond_init(&t->cs_cond_self, NULL))
+        void_fatal("thread wake condition initialization failed");
     if (!guest_stack) guest_stack = GUEST_STACK_DEFAULT;
     guest_stack = (guest_stack + 0xFFFFu) & ~0xFFFFu;
     uint32_t lo = void_vm_alloc(0, guest_stack, 0x3000u, 0x04u);
@@ -133,6 +189,7 @@ static void_thread *thread_new(uint32_t guest_stack)
     t->regs.esp = t->stack_hi - 0x100;
     t->regs.fs = tib;
     t->regs.fpu_cw = 0x027F;
+    t->regs.fpu_tw = 0xffff;
     t->regs.fpu_cmp = 1;
     t->regs.mxcsr = 0x1F80;
     pthread_mutex_lock(&threads_lock);
@@ -528,16 +585,29 @@ WINAPI_EXPORT(K32, TlsSetValue, 2)
     return 1;
 }
 
-/* Critical sections live in guest memory; contention waits on a generation
- * counter so an unlock between the owner check and the wait is never lost.
- * cs_waiters counts threads parked on it: a waiter registers while it still
+/* Critical sections live in guest memory. A waiter registers while it still
  * holds the machine and only then lets it go, and a release runs on the
  * machine too, so a release that sees no waiters skips the wake-up (the
- * game's CRT takes a few thousand uncontended sections a frame). */
+ * game's CRT takes a few thousand uncontended sections a frame).
+ * Each targeted waiter sleeps on its own condition. The release hands the
+ * section to the oldest of those waiters instead of freeing it: the
+ * releasing thread still holds the machine and would otherwise take the
+ * section back before any waiter ran (BioShock e4840fa, 25 Nov 2026).
+ * cs_generation / cs_cond remain for VOID_LEGACY_WAKE=1. A broadcast of
+ * cs_cond happens only when a legacy waiter is actually parked. */
 static pthread_mutex_t cs_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cs_cond = PTHREAD_COND_INITIALIZER;
 static uint64_t cs_generation;
 static uint32_t cs_waiters;
+static uint32_t cs_legacy_waiters;   /* guarded by cs_lock */
+typedef struct cs_waiter {
+    struct cs_waiter *next;
+    uint32_t cs;
+    pthread_cond_t *cond;
+    int released;        /* 2: cs_leave made this thread the owner */
+    uint32_t tid;
+} cs_waiter;
+static cs_waiter *cs_waiter_list;   /* guarded by cs_lock; newest first */
 
 static void cs_init(uint32_t cs, uint32_t spin)
 {
@@ -569,16 +639,26 @@ static void cs_enter(uint32_t cs)
             MEM32(cs + 4) += 1;
             return;
         }
+        /* Registered while this thread still holds the machine, so the owner
+         * cannot leave before the registration is visible. */
         pthread_mutex_lock(&cs_lock);
         uint64_t seen = cs_generation;
+        cs_waiter self = { cs_waiter_list, cs, legacy_wake() || !t_self ? &cs_cond : &t_self->cs_cond_self, 0, tid };
+        cs_waiter_list = &self;
+        if (self.cond == &cs_cond) ++cs_legacy_waiters;
         __atomic_add_fetch(&cs_waiters, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&cs_lock);
         void_blocking_begin();
         pthread_mutex_lock(&cs_lock);
-        while (cs_generation == seen) pthread_cond_wait(&cs_cond, &cs_lock);
+        if (self.cond == &cs_cond) while (cs_generation == seen) pthread_cond_wait(&cs_cond, &cs_lock);
+        else while (!self.released) pthread_cond_wait(self.cond, &cs_lock);
+        for (cs_waiter **link = &cs_waiter_list; *link; link = &(*link)->next)
+            if (*link == &self) { *link = self.next; break; }
+        if (self.cond == &cs_cond) --cs_legacy_waiters;
         __atomic_sub_fetch(&cs_waiters, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&cs_lock);
         void_blocking_end();
+        if (self.released == 2) return;   /* cs_leave handed the section to this thread */
     }
 }
 
@@ -596,7 +676,18 @@ static void cs_leave(uint32_t cs)
         if (__atomic_load_n(&cs_waiters, __ATOMIC_ACQUIRE)) {
             pthread_mutex_lock(&cs_lock);
             ++cs_generation;
-            pthread_cond_broadcast(&cs_cond);
+            if (cs_legacy_waiters) pthread_cond_broadcast(&cs_cond);
+            /* Newest waiter was prepended, so the last match has waited longest. */
+            cs_waiter *oldest = NULL;
+            for (cs_waiter *waiter = cs_waiter_list; waiter; waiter = waiter->next)
+                if (waiter->cs == cs && waiter->cond != &cs_cond && !waiter->released) oldest = waiter;
+            if (oldest) {
+                MEM32(cs + 12) = oldest->tid;
+                MEM32(cs + 8) = 1;
+                MEM32(cs + 4) = 0;
+                oldest->released = 2;
+                pthread_cond_signal(oldest->cond);
+            }
             pthread_mutex_unlock(&cs_lock);
         }
     } else {

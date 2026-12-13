@@ -6,6 +6,9 @@
  * running the game there; the request then fails as a compile error would. */
 #define _GNU_SOURCE
 #include "d3d9_internal.h"
+#include "d3d9_draw.h"
+#include "void_draw.h"
+#include "void_shader_image_ref.h"
 #include "hud.h"
 #include "../texconv/tvtx.h"
 #include "vfs_dir.h"
@@ -162,6 +165,7 @@ COM_METHOD(ct, GetDesc, 2)
 {
     ctable_t *t = CT;
     uint32_t out = ARG(1);
+    if (!out || !void_vm_readable(out, 12)) return D3DERR_INVALIDCALL;
     MEM32(out) = t->blob + MEM32(t->blob + 4);    /* Creator */
     MEM32(out + 4) = MEM32(t->blob + 8);          /* Version */
     MEM32(out + 8) = (uint32_t)t->count;
@@ -218,6 +222,7 @@ COM_METHOD(ct, GetConstantByName, 3)
 {
     ctable_t *t = CT;
     if (ARG(1)) { void_log("[d3dx] GetConstantByName below a parent is unsupported"); return 0; }
+    if (!ARG(2) || !void_vm_readable(ARG(2), 1)) return 0;
     const char *name = (const char *)GPTR(ARG(2));
     for (int i = 0; i < t->count; ++i) if (!strcmp(ct_name(t, i), name)) {
         CT_TRACE("%08X GetConstantByName(%s) = #%d", THIS_, name, i);
@@ -404,34 +409,45 @@ static const void_fn ctable_methods[] = {
 };
 static void_com_class ctable_class = { "ID3DXConstantTable", 27, ctable_methods, 0 };
 
-/* Find the CTAB comment in shader bytecode; returns the guest VA of its data. */
-static uint32_t find_ctab(uint32_t code, uint32_t *size)
-{
-    uint32_t p = code + 4;
-    for (int guard = 0; guard < 100000; ++guard) {
-        uint32_t token = MEM32(p);
-        if (token == 0x0000FFFFu) break;
-        if ((token & 0xFFFF) == 0xFFFE) {
-            uint32_t len = (token >> 16) & 0x7FFF;
-            if (len >= 1 && MEM32(p + 4) == FOURCC('C','T','A','B')) { *size = 4 * (len - 1); return p + 8; }
-            p += 4 + 4 * len;
-            continue;
-        }
-        break;   /* comments precede instructions */
-    }
-    return 0;
-}
+/* Host-side CTAB view (android/host/d3dx_ctab.c). A shader with no constant
+ * table still gets one: RendererD3D dereferences the pointer it requested. */
+int void_d3dx_ctab_view(const uint8_t *code, uint32_t code_size, uint8_t *scratch, uint32_t scratch_cap,
+    const uint8_t **data, uint32_t *size);
 
 static uint32_t make_ctable(uint32_t code)
 {
-    uint32_t size = 0, ctab = find_ctab(code, &size);
-    if (!ctab) return 0;
+    if (!code || !void_vm_readable(code, 8)) return 0;
+    void_shaderlib_autoload(packaged_cache_dir);
+    uint32_t nbytes = d3d_shader_bytecode_size(code);
+    if (!nbytes || nbytes > 0x400000u) nbytes = 8;
+    uint8_t scratch[128];
+    const uint8_t *view = NULL;
+    uint32_t size = 0;
+    if (!void_d3dx_ctab_view((const uint8_t *)GPTR(code), nbytes, scratch, sizeof scratch, &view, &size) || !view || !size)
+        return 0;
+    if (view == scratch) {
+        static int synthesized;
+        if (synthesized < 4) {
+            ++synthesized;
+            void_log("[d3dx] constant table synthesized for %08X (%u constants)", MEM32(code),
+                (unsigned)view[12] | ((unsigned)view[13] << 8) | ((unsigned)view[14] << 16) | ((unsigned)view[15] << 24));
+        }
+    }
     ctable_t *t = (ctable_t *)calloc(1, sizeof *t);
     t->size = size;
     t->blob = void_galloc(size);
-    memcpy(GPTR(t->blob), GPTR(ctab), size);
+    memcpy(GPTR(t->blob), view, size);
     t->count = (int)MEM32(t->blob + 12);
-    t->pixel = (MEM32(code) & 0xFFFF0000u) == 0xFFFF0000u;
+    {
+        int stage = 0;
+        uint32_t ref_stage = 0;
+        if (nbytes >= 32 && void_shader_token_read(GPTR(code), nbytes, NULL, NULL, &stage))
+            t->pixel = stage == 1;
+        else if (nbytes >= 16 && void_shader_image_ref_read(GPTR(code), nbytes, NULL, &ref_stage))
+            t->pixel = ref_stage == 1;
+        else
+            t->pixel = (MEM32(code) & 0xFFFF0000u) == 0xFFFF0000u;
+    }
     t->handles = void_galloc(8u * (uint32_t)(t->count ? t->count : 1));
     for (int i = 0; i < t->count; ++i) { MEM32(t->handles + 8u * (uint32_t)i) = FOURCC('C','T','H','D'); MEM32(t->handles + 8u * (uint32_t)i + 4) = (uint32_t)i; }
     uint32_t guest = void_com_wrap(&t->com, &ctable_class, 0);
@@ -443,14 +459,14 @@ static uint32_t make_ctable(uint32_t code)
 WINAPI_EXPORT(D3DX, D3DXGetShaderConstantTable, 2)
 {
     uint32_t t = make_ctable(ARG(0));
-    MEM32(ARG(1)) = t;
+    if (ARG(1)) MEM32(ARG(1)) = t;
     return t ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
 WINAPI_EXPORT(D3DX, D3DXGetShaderConstantTableEx, 3)
 {
     uint32_t t = make_ctable(ARG(0));
-    MEM32(ARG(2)) = t;
+    if (ARG(2)) MEM32(ARG(2)) = t;
     return t ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
@@ -458,6 +474,25 @@ WINAPI_EXPORT(D3DX, D3DXGetShaderConstantTableEx, 3)
 WINAPI_EXPORT(D3DX, D3DXGetShaderInputSemantics, 3)
 {
     uint32_t code = ARG(0), out = ARG(1), count_out = ARG(2);
+    if (void_vm_readable(code, 32) && void_shader_token_ok(GPTR(code), 32)) {
+        uint32_t pairs[16][2];
+        void_shaderlib_autoload(packaged_cache_dir);
+        uint32_t n = void_shaderlib_input_semantics(GPTR(code), 32, out ? pairs : NULL);
+        if (out && n) memcpy(GPTR(out), pairs, n * sizeof pairs[0]);
+        if (count_out) MEM32(count_out) = n;
+        return D3D_OK;
+    }
+    uint64_t ref_material = 0;
+    uint32_t ref_stage = 0;
+    /* A VISR slot has no dcl tokens. The next dwords are the stage, then zeros,
+     * then neighboring PE bytes. */
+    if (void_vm_readable(code, 16) &&
+        void_shader_image_ref_read(GPTR(code), 16, &ref_material, &ref_stage)) {
+        (void)ref_material;
+        (void)ref_stage;
+        if (count_out) MEM32(count_out) = 0;
+        return D3D_OK;
+    }
     uint32_t p = code + 4, n = 0;
     int pixel = (MEM32(code) & 0xFFFF0000u) == 0xFFFF0000u;
     for (int guard = 0; guard < 100000; ++guard) {
@@ -708,8 +743,23 @@ static int cache_answer_in(const char *dir, uint64_t h, uint32_t *out, uint32_t 
     if (!errors) {
         snprintf(path, sizeof path, "%s/%016llx.bin", dir, (unsigned long long)h);
         blob = read_all(path, &size);
-        if (blob && size && (!binary || cache_bytecode_valid(blob, size))) {
-            *out = make_buffer(blob, (uint32_t)size);
+        if (blob && size && (!binary || cache_bytecode_valid(blob, size) || void_shader_token_ok(blob, (uint32_t)size))) {
+            if (binary && void_shaderlib_native() && !void_shader_token_ok(blob, (uint32_t)size)) {
+                uint8_t token[32];
+                void_shader_view view;
+                uint32_t ver = 0, program = 0xffffffffu;
+                int stage = 0;
+                memcpy(&ver, blob, 4);
+                stage = (ver >> 16) == 0xffffu;
+                void_shaderlib_find_bytecode(blob, (uint32_t)size, &view);
+                if (view.program >= 0 && view.kind == VOID_SHADER_HIT)
+                    void_shader_token_write(token, view.material, (uint32_t)view.program, view.stage);
+                else
+                    void_shader_token_write(token, void_shader_bytecode_key(blob, (uint32_t)size), program, stage);
+                *out = make_buffer(token, 32);
+            } else {
+                *out = make_buffer(blob, (uint32_t)size);
+            }
             free(blob);
             return 1;
         }
@@ -736,7 +786,7 @@ static void shader_pack_open(void)
     shader_pack.tried = 1;
     if (!packaged_cache_dir[0]) return;
     char path[1200];
-    snprintf(path, sizeof path, "%s/../shaderpack.bin", packaged_cache_dir);
+    if (void_shader_sibling_path(packaged_cache_dir, "shaderpack.bin", path, sizeof path) != 0) return;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     uint32_t h[4];
@@ -826,13 +876,13 @@ static int cache_answer(uint64_t h, uint32_t *out, uint32_t *hr, int binary)
     snprintf(profile, sizeof profile, "%s/shadercache", void_data_dir());
     int packaged = packaged_cache_dir[0] && !bundle_disabled();
     /* A corrected bundled success supersedes an older recorded compile failure. */
+    /* Profile and learned files stay readable. The APK shader cache and the
+     * shader pack are not: a normal run never opens them. */
+    (void)packaged;
     int answer = learned_cache_dir[0] ? cache_answer_in(learned_cache_dir, h, out, hr, 0, binary) : 0;
     if (!answer) answer = cache_answer_in(profile, h, out, hr, 0, binary);
-    if (!answer && packaged) answer = cache_answer_in(packaged_cache_dir, h, out, hr, 0, binary);
     if (!answer && learned_cache_dir[0]) answer = cache_answer_in(learned_cache_dir, h, out, hr, 1, binary);
     if (!answer) answer = cache_answer_in(profile, h, out, hr, 1, binary);
-    if (!answer && packaged) answer = cache_answer_in(packaged_cache_dir, h, out, hr, 1, binary);
-    if (!answer && packaged) answer = shader_pack_answer(h, out, hr, binary);
     if (answer) atomic_fetch_add_explicit(&cache_responses, 1, memory_order_relaxed);
     return answer;
 }
@@ -840,12 +890,24 @@ static int cache_answer(uint64_t h, uint32_t *out, uint32_t *hr, int binary)
 /* The seconds to wait for the development service: VOID_SHADER_WAIT, or what
  * <data>/shadercache/wait holds (a device whose cache is being filled: the
  * APK sets no environment), read again every few seconds. */
+/* Normal runs do not create shadercache, record requests, or poll a wait file.
+ * VOID_SHADER_DEV, VOID_SHADER_WAIT, or the offline pregenerator opts in. */
+extern _Thread_local int void_shader_pregenerating;
+static int shader_dev_io(void)
+{
+    if (void_shader_pregenerating) return 1;
+    if (getenv("VOID_SHADER_DEV")) return 1;
+    if (getenv("VOID_SHADER_WAIT")) return 1;
+    return 0;
+}
+
 static int shader_wait_seconds(uint64_t now)
 {
     static uint64_t read_at;
     static int seconds;
     const char *wait = getenv("VOID_SHADER_WAIT");
     if (wait) return atoi(wait);
+    if (!shader_dev_io()) return 0;
     if (!read_at || now - read_at >= 5000000000ull) {
         char path[1200];
         size_t n = 0;
@@ -890,16 +952,10 @@ static void miss_note(uint64_t h, uint64_t now, int missing)
     misses[free_at].at = now;
 }
 
-/* ---- the compile service's page ----
- * The game and its compile service (ShaderCompilerService.java, a process of
- * its own) share a page in the app's private storage: the service's
- * heartbeat, the variants the game handed over (each request a file in
- * <profile>/shadercache/requests, as for the PC tools) and those answered
- * (the answer a file in the profile's cache). Looking at it costs no
- * shared-storage lookups, each a few tenths of a millisecond through
- * Android's FUSE, so a variant can be asked about in every frame. The game
- * makes the page anew for each run: a service left from an earlier run keeps
- * its own. */
+/* ---- the old compile-service page ----
+ * No compiler process is started. The page and request files stay readable
+ * only while an explicit debug profile asks for them. A normal run does not
+ * create the page or call the lifted compiler. */
 #define RING_MAGIC 0x56535652u
 #define RING_VERSION 1u
 #define RING_SLOTS 1024u
@@ -1080,34 +1136,16 @@ static void async_handed(uint64_t h)
  * draws with. */
 #define D3DXC_COMPILE 0x1A20DAE4u   /* _D3DXCompileShader@40, base 0x1A000000 */
 
-static int d3dx_loaded, d3dx_tried;
+static int d3dx_tried;
 static int d3dx_device_ready(void)
 {
+    /* The unmodded game never compiles HLSL. Answers come from the
+     * preconverted library; a miss is a stand-in, not a device compile. */
     if (!d3dx_tried) {
         d3dx_tried = 1;
-        /* On by default: no bundle holds every variant (the lights, shadows
-         * and fog an object meets pick its shader; a predator seen nowhere
-         * during the PC collection had none), and RendererD3D asks again for
-         * a variant it failed to get in every frame that draws with it --
-         * regenerating its text each time, logging it in full, the object
-         * left undrawn (its shadow, another shader, still drawn). A miss now
-         * costs one compile (60-300 ms on a Snapdragon 732G), once per
-         * profile. <data>/shadercache/no-device-compile or
-         * VOID_DEVICE_COMPILE=0 turns it off (development: misses become
-         * requests for tools/shader_service.py again). */
-        char p[1200];
-        snprintf(p, sizeof p, "%s/shadercache/no-device-compile", void_data_dir());
-        const char *env = getenv("VOID_DEVICE_COMPILE");
-        if ((env && *env == '0') || access(p, F_OK) == 0) {
-            void_log("[d3dx] on-device compiler off");
-            return 0;
-        }
-        uint64_t t0 = void_monotonic_ns();
-        d3dx_loaded = void_module_load("d3dxcompiler_void.dll") != 0;
-        void_log("[d3dx] on-device compiler %s (load %llu ms)", d3dx_loaded ? "ready" : "unavailable",
-            (unsigned long long)((void_monotonic_ns() - t0) / 1000000ull));
+        void_log("[d3dx] on-device HLSL compiler is not shipped");
     }
-    return d3dx_loaded;
+    return 0;
 }
 
 /* An ID3DXBuffer the lifted compiler returned: its bytes, then released.
@@ -1175,14 +1213,9 @@ static int d3dx_device_fill(uint64_t h, uint32_t src, uint32_t len, uint32_t def
     return wrote;
 }
 
-/* ---- the compile service: a process of its own (ShaderCompilerService.java) ----
- * The same lifted compiler as d3dx_device_fill, on the requests the game
- * posts in the page (the files <profile>/shadercache/requests/<key>.req, the
- * format tools/shader_compile_requests.c reads), answered where the game
- * looks (<key>.bin, or .err with Windows' error). The game draws on
- * meanwhile; this runs on another core. Requests left in the folder (an
- * earlier run, the disassemblies the game records) are answered too, every
- * few seconds when nothing else waits. */
+/* ---- unused device compiler ----
+ * void_d3dx_serve is unreferenced. The Java service and its JNI entry are
+ * gone, so the linker can drop this path. */
 static uint32_t serve_export(const char *name)
 {
     uint32_t handle = void_module_handle("d3dxcompiler_void.dll"), n = void_gstrdup(name);
@@ -1434,8 +1467,44 @@ static int record_request(uint64_t h, const char *function, const char *profile,
     const char *macros, size_t mlen, uint32_t src, uint32_t len)
 {
     char dir[1100];
+    if (!shader_dev_io()) return 0;
     snprintf(dir, sizeof dir, "%s/shadercache/requests", void_data_dir());
     return write_request(dir, 0, h, function, profile, flags, include, macros, mlen, src, len);
+}
+
+/* RendererD3D can retry a missing variant on every frame. Log its key once. */
+static int note_shader_miss(uint64_t h)
+{
+    static uint64_t seen[512];
+    static unsigned n;
+    for (unsigned i = 0; i < n; ++i)
+        if (seen[i] == h) return 0;
+    if (n == 512) return 0;
+    seen[n++] = h;
+    return 1;
+}
+
+/* Diagnostic: one outcome per compile identity, including successful hits. */
+static void trace_shader_compile(uint64_t h, uint64_t family, const char *function,
+                                 const char *profile, uint32_t flags, const char *result)
+{
+    enum { SLOTS = 65536 };
+    static uint64_t keys[SLOTS];
+    static unsigned char used[SLOTS];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    unsigned slot = (unsigned)(h ^ (h >> 32)) & (SLOTS - 1);
+    unsigned n;
+    for (n = 0; n < SLOTS; ++n, slot = (slot + 1) & (SLOTS - 1)) {
+        if (!used[slot]) { used[slot] = 1; keys[slot] = h; break; }
+        if (keys[slot] == h) break;
+    }
+    if (n < SLOTS && keys[slot] == h && used[slot] == 1) {
+        used[slot] = 2;
+        void_log("[shader-compile] identity %016llx family %016llx %s/%s flags %X result %s",
+            (unsigned long long)h, (unsigned long long)family, function, profile, flags, result);
+    }
+    pthread_mutex_unlock(&lock);
 }
 
 static int shader_service(uint32_t src, uint32_t len, uint32_t defines, uint32_t include, const char *function,
@@ -1466,9 +1535,10 @@ static int shader_service(uint32_t src, uint32_t len, uint32_t defines, uint32_t
     uint64_t family = fnv(h, &flags, 4);
     h = fnv(h, profile, strlen(profile) + 1);
     h = fnv(h, &flags, 4);
+    uint64_t source_family = void_shader_family_key(profile, function, (const char *)GPTR(src), len);
     char dir[1100];
     static int made;
-    if (!made) {
+    if (!made && shader_dev_io()) {
         snprintf(dir, sizeof dir, "%s/shadercache", void_data_dir());
         mkdir(dir, 0775);
         snprintf(dir, sizeof dir, "%s/shadercache/requests", void_data_dir());
@@ -1477,6 +1547,106 @@ static int shader_service(uint32_t src, uint32_t len, uint32_t defines, uint32_t
     }
     int binary = strcmp(profile, "disasm") != 0;
     uint64_t now = void_monotonic_ns();
+    if (!pregen && binary && !strcmp(function, "@asm")) {
+        /* An edited listing may have an exact PC-assembled program in the VSLB. */
+        void_shaderlib_autoload(packaged_cache_dir);
+        void_shader_view view;
+        void_shaderlib_find_family(h, 0, 0, &view);
+        if (view.kind == VOID_SHADER_HIT && view.bytecode &&
+            (void_shader_token_ok(view.bytecode, view.bytecode_len) ||
+             cache_bytecode_valid((const char *)view.bytecode, view.bytecode_len))) {
+            *out = make_buffer(view.bytecode, view.bytecode_len);
+            *hr = 0;
+            return 1;
+        }
+    }
+    /* Pregen still only records. Every other unmodded compile is the library.
+     * An identity hit returns that program's own bytecode. A miss returns the
+     * packed program of this profile, entry, and source family (scene-axis
+     * lines dropped; flags are not part of the key) when that row exists.
+     * No row records the request and returns no shader buffer. The 8-byte
+     * representative and the 20-byte cover are not successful compiles: the
+     * game stores a successful buffer into its effect DB and never asks again.
+     * Nothing below this translates bytecode or runs the HLSL compiler. */
+    if (!pregen && function[0] != '@' && binary) {
+        void_shaderlib_autoload(packaged_cache_dir);
+        /* A definitive miss in an immutable pack needs no further family scans.
+         * Reloading the pack or enabling request capture permits a fresh lookup. */
+        enum { ABSENT_SLOTS = 512 };
+        static _Thread_local struct { uint64_t key; uint32_t generation; } absent[ABSENT_SLOTS];
+        uint32_t generation = void_shaderlib_generation();
+        uint32_t slot = 0;
+        int cacheable = generation && !shader_dev_io();
+        if (cacheable) {
+            for (unsigned probe = 0; probe < 8; ++probe) {
+                slot = ((uint32_t)h + probe) & (ABSENT_SLOTS - 1);
+                if (absent[slot].generation != generation) break;
+                if (absent[slot].key == h) {
+                    trace_shader_compile(h, source_family, function, profile, flags, "E_FAIL cached");
+                    shader_family_result(h, family, 1);
+                    *out = 0;
+                    return 0;
+                }
+            }
+        }
+        void_shader_view view;
+        void_shaderlib_find_family(h, source_family, profile[0] == 'p', &view);
+        int kind = view.kind;
+        if (kind == VOID_SHADER_ERROR) {
+            trace_shader_compile(h, source_family, function, profile, flags, "recorded error");
+            const char *text = view.error && view.error[0] ? view.error :
+                (view.error_text[0] ? view.error_text : "error X0000: recorded compiler failure\n");
+            uint32_t n = view.error_len ? view.error_len : (uint32_t)strlen(text) + 1u;
+            *hr = view.error_hr ? view.error_hr : 0x80004005u;
+            *out = make_buffer(text, n);
+            shader_missing(h, 0);
+            return -1;
+        }
+        int invalid = !view.bytecode || !view.bytecode_len ||
+            (!void_shader_token_ok(view.bytecode, view.bytecode_len) &&
+             !cache_bytecode_valid((const char *)view.bytecode, view.bytecode_len));
+        uint32_t bad_len = view.bytecode_len;
+        if (kind != VOID_SHADER_HIT || invalid) {
+            if (note_shader_miss(h)) {
+                if (kind != VOID_SHADER_HIT)
+                    void_log("[d3dx] %016llx stand-in (translated %u) %s/%s flags %X",
+                        (unsigned long long)h, void_shaderlib_translated(), function, profile, flags);
+                else
+                    void_log("[d3dx] %016llx library bytecode is not a shader %s/%s flags %X (%u bytes)",
+                        (unsigned long long)h, function, profile, flags, bad_len);
+            }
+            int pixel = profile[0] == 'p';
+            int cover = void_cover_kind(view.bytecode, view.bytecode_len) >= 0;
+            int origin = void_shader_is_builtin_bc(view.bytecode, view.bytecode_len);
+            /* The family row chose this program. Bytecode FNV is not the family. */
+            int same = kind == VOID_SHADER_STANDIN && !invalid && view.bytecode && !cover && !origin &&
+                view.stage == (pixel ? 1 : 0);
+            if (!miss_recent(h, now)) {
+                record_request(h, function, profile, flags, include, macros, mlen, src, len);
+                miss_note(h, now, 1);
+            }
+            shader_family_result(h, family, 1);
+            if (!same) {
+                trace_shader_compile(h, source_family, function, profile, flags, "E_FAIL");
+                if (cacheable && view.absent) {
+                    absent[slot].key = h;
+                    absent[slot].generation = generation;
+                }
+                *out = 0;
+                return 0;
+            }
+            *out = make_buffer(view.bytecode, view.bytecode_len);
+            trace_shader_compile(h, source_family, function, profile, flags, "family-standin");
+            *hr = 0;
+            return 1;
+        }
+        *out = make_buffer(view.bytecode, view.bytecode_len);
+        trace_shader_compile(h, source_family, function, profile, flags, "hit");
+        *hr = 0;
+        miss_note(h, now, 0);
+        shader_family_result(h, family, 0);
+        return 1;
+    }
     int wait_s = shader_wait_seconds(now);
     /* A variant the service works on: no file system calls until it answers. */
     int state = SERVICE_NONE;
@@ -1523,18 +1693,7 @@ static int shader_service(uint32_t src, uint32_t len, uint32_t defines, uint32_t
         return 0;
     }
     if (state == SERVICE_LATE)
-        void_log("[d3dx] %016llx unanswered by the compile service: compiled here", (unsigned long long)h);
-    /* The device compiles HLSL itself (the lifted Microsoft compiler), writes
-     * the result into the cache and answers from it: no PC, no waiting. */
-    if (function[0] != '@' && d3dx_device_fill(h, src, len, defines, include, function, profile, flags)) {
-        answer = cache_answer(h, out, hr, binary);
-        if (answer) {
-            miss_note(h, now, 0);
-            if (answer > 0) shader_family_result(h, family, 0);
-            else shader_missing(h, 0);
-            return answer;
-        }
-    }
+        void_log("[d3dx] %016llx unanswered; the unmodded game does not compile it", (unsigned long long)h);
     /* With the compile service running a request goes to it through the
      * app's private storage, not through shared storage (some 25 ms of the
      * frame each on a POCO X3: the renderer disassembles and assembles every
@@ -1594,7 +1753,7 @@ WINAPI_EXPORT(D3DX, D3DXCompileShader, 10)
         return D3D_OK;
     }
     if (answer < 0) {
-        void_log("[d3dx] D3DXCompileShader %s/%s fails as on Windows: %s", function, profile,
+        VLOG("[d3dx] D3DXCompileShader %s/%s fails as on Windows: %s", function, profile,
             (const char *)GPTR(((dxbuffer_t *)void_com_host(buffer))->data));
         if (ARG(8)) MEM32(ARG(8)) = buffer; else void_com_release((void_com_object *)void_com_host(buffer));
         if (ARG(7)) MEM32(ARG(7)) = 0;
@@ -1620,16 +1779,27 @@ WINAPI_EXPORT(D3DX, D3DXCompileShaderFromFileA, 9)
     return E_FAIL_;
 }
 
-/* RendererD3D disassembles shaders it compiled and assembles the text again
- * (unchanged, as far as seen). Without Microsoft's answers in the cache that
- * text is MojoShader's, whose assembler cannot read every one of them back
- * (vs_1_1 relative addressing: "instruction token high bit must be zero"),
- * and the renderer then reads the buffer a failed assembly left empty. So
- * each disassembly handed out is remembered with its bytecode: the same
- * instructions come back as that bytecode. */
-typedef struct { uint64_t key, at; uint32_t size; void *code; } disassembly_t;
+typedef struct { uint64_t key, at; uint32_t size; int marker; void *code; } disassembly_t;
 static disassembly_t disassemblies[16];
 static unsigned disassembly_next;
+
+static const char disassembly_marker[] = "// void-shader ";
+
+static int disassembly_marker_key(const char *text, size_t n, uint64_t *key)
+{
+    const size_t prefix = sizeof disassembly_marker - 1;
+    if (n < prefix + 16 || memcmp(text, disassembly_marker, prefix)) return 0;
+    uint64_t value = 0;
+    for (size_t i = prefix; i < prefix + 16; ++i) {
+        unsigned char c = text[i];
+        if (c >= '0' && c <= '9') value = (value << 4) | (c - '0');
+        else if (c >= 'a' && c <= 'f') value = (value << 4) | (c - 'a' + 10);
+        else return 0;
+    }
+    if (n > prefix + 16 && !strchr("\r\n \t", text[prefix + 16])) return 0;
+    *key = value;
+    return 1;
+}
 
 /* The instructions of an assembly text: comments, blank lines, indentation
  * and the end token aside. */
@@ -1657,21 +1827,23 @@ static void remember_disassembly(const char *text, size_t n, uint32_t code, uint
     memcpy(copy, GPTR(code), size);
     disassembly_t *d = &disassemblies[disassembly_next++ % 16];
     free(d->code);
-    d->key = assembly_key(text, n);
+    d->marker = disassembly_marker_key(text, n, &d->key);
+    if (!d->marker) d->key = assembly_key(text, n);
     d->at = void_monotonic_ns();
     d->size = size;
     d->code = copy;
 }
 
-/* D3DXAssembleShader(src, len, defines, include, flags, ppShader, ppErrors):
- * Microsoft's assembler through the shader cache; the bytecode of a
- * disassembly whose text comes back; MojoShader's assembler only when
- * neither can answer (it drops ps_3_0 input semantics). */
+/* Port markers carry the bytecode identity. Stripping their comment as
+ * with ordinary assembly would give every marked shader the same key. */
 WINAPI_EXPORT(D3DX, D3DXAssembleShader, 7)
 {
     uint32_t src = ARG(0), len = ARG(1), defines = ARG(2);
+    const char *text = (const char *)GPTR(src);
+    uint64_t key;
+    int marker = disassembly_marker_key(text, len, &key);
     uint32_t buffer = 0, hr = 0;
-    int answer = shader_service(src, len, defines, ARG(3), "@asm", "asm", ARG(4), &buffer, &hr);
+    int answer = marker ? 0 : shader_service(src, len, defines, ARG(3), "@asm", "asm", ARG(4), &buffer, &hr);
     if (answer > 0) {
         if (ARG(5)) MEM32(ARG(5)) = buffer;
         if (ARG(6)) MEM32(ARG(6)) = 0;
@@ -1683,46 +1855,46 @@ WINAPI_EXPORT(D3DX, D3DXAssembleShader, 7)
         if (ARG(5)) MEM32(ARG(5)) = 0;
         return hr;
     }
-    uint64_t key = assembly_key((const char *)GPTR(src), len);
+    if (!marker) key = assembly_key(text, len);
+    const void *code = NULL;
+    uint32_t size = 0;
     for (unsigned i = 0; i < 16; ++i) {
-        disassembly_t *d = &disassemblies[i];
-        if (!d->code || d->key != key) continue;
-        VLOG("[d3dx] D3DXAssembleShader: the text of a disassembly, its own bytecode");
-        if (ARG(5)) MEM32(ARG(5)) = make_buffer(d->code, d->size);
+        const disassembly_t *d = &disassemblies[i];
+        if (!d->code || d->marker != marker || d->key != key) continue;
+        code = d->code;
+        size = d->size;
+        break;
+    }
+    if (marker) {
+        void_shader_view view;
+        void_shaderlib_autoload(void_d3dx_packaged_cache_dir());
+        void_shaderlib_find(0, key, &view);
+        int roundtrip = view.bytecode && (void_shaderlib_native()
+            ? view.material == key
+            : void_shader_bytecode_key(view.bytecode, view.bytecode_len) == key);
+        if (roundtrip) {
+            code = view.bytecode;
+            size = view.bytecode_len;
+        }
+    }
+    if (!code && !marker) {
+        /* RendererD3D also edits Microsoft's listing before it gives it back. */
+        const disassembly_t *last = &disassemblies[(disassembly_next + 15) % 16];
+        if (last->code && !last->marker && void_monotonic_ns() - last->at < 2000000000ull) {
+            code = last->code;
+            size = last->size;
+        }
+    }
+    if (code) {
+        if (ARG(5)) MEM32(ARG(5)) = make_buffer(code, size);
         if (ARG(6)) MEM32(ARG(6)) = 0;
         return D3D_OK;
     }
-    MOJOSHADER_preprocessorDefine defs[64];
-    unsigned ndefs = 0;
-    for (uint32_t d = defines; d && MEM32(d) && ndefs < 64; d += 8, ++ndefs) {
-        defs[ndefs].identifier = (const char *)GPTR(MEM32(d));
-        defs[ndefs].definition = MEM32(d + 4) ? (const char *)GPTR(MEM32(d + 4)) : "";
-    }
-    const MOJOSHADER_parseData *pd = MOJOSHADER_assemble(NULL, (const char *)GPTR(src), len, NULL, 0, NULL, 0,
-        defs, ndefs, NULL, NULL, NULL, NULL, NULL);
-    if (!pd || pd->error_count) {
-        const char *err = pd && pd->error_count ? pd->errors[0].error : "assembler failure";
-        /* The renderer assembles right after it disassembled: a text it
-         * edited that MojoShader cannot read is that shader still (never an
-         * empty buffer: Microsoft's assembler reads its own texts). */
-        disassembly_t *last = &disassemblies[(disassembly_next + 15) % 16];
-        if (last->code && void_monotonic_ns() - last->at < 2000000000ull) {
-            void_log("[d3dx] D3DXAssembleShader: MojoShader cannot read the text (%s): the shader just disassembled", err);
-            if (ARG(5)) MEM32(ARG(5)) = make_buffer(last->code, last->size);
-            if (ARG(6)) MEM32(ARG(6)) = 0;
-            if (pd) MOJOSHADER_freeParseData(pd);
-            return D3D_OK;
-        }
-        void_log("[d3dx] D3DXAssembleShader failed: %s", err);
-        if (ARG(6)) MEM32(ARG(6)) = make_buffer(err, (uint32_t)strlen(err) + 1);
-        if (ARG(5)) MEM32(ARG(5)) = 0;
-        if (pd) MOJOSHADER_freeParseData(pd);
-        return D3DXERR_INVALIDDATA;
-    }
-    if (ARG(5)) MEM32(ARG(5)) = make_buffer(pd->output, (uint32_t)pd->output_len);
-    if (ARG(6)) MEM32(ARG(6)) = 0;
-    MOJOSHADER_freeParseData(pd);
-    return D3D_OK;
+    const char *err = "error X0000: assembly is served from the offline cache only\n";
+    void_log("[d3dx] D3DXAssembleShader failed: no cached bytecode");
+    if (ARG(6)) MEM32(ARG(6)) = make_buffer(err, (uint32_t)strlen(err) + 1);
+    if (ARG(5)) MEM32(ARG(5)) = 0;
+    return D3DXERR_INVALIDDATA;
 }
 
 /* MojoShader prints the bytecode END token; Microsoft's assembly syntax omits it. */
@@ -1740,6 +1912,22 @@ static size_t disassembly_text_size(const char *text)
 WINAPI_EXPORT(D3DX, D3DXDisassembleShader, 4)
 {
     uint32_t code = ARG(0), out = ARG(3);
+    {
+        uint64_t ref_material = 0;
+        uint32_t ref_stage = 0;
+        /* The marker names the original bytecode, not the FNV of the 16 VISR bytes. */
+        if (void_vm_readable(code, 16) &&
+            void_shader_image_ref_read(GPTR(code), 16, &ref_material, &ref_stage)) {
+            char marker[80];
+            int n = snprintf(marker, sizeof marker, "%s%016llx\n",
+                disassembly_marker, (unsigned long long)ref_material);
+            (void)ref_stage;
+            if (n < 0) n = 0;
+            MEM32(out) = make_buffer(marker, (uint32_t)n + 1u);
+            return D3D_OK;
+        }
+    }
+    void_shaderlib_autoload(packaged_cache_dir);
     uint32_t size = d3d_shader_bytecode_size(code);
     if (size) {
         /* The comment travels as a one-entry D3DXMACRO list. */
@@ -1762,14 +1950,21 @@ WINAPI_EXPORT(D3DX, D3DXDisassembleShader, 4)
         }
         if (answer < 0) { void_com_release((void_com_object *)void_com_host(buffer)); MEM32(out) = 0; return hr; }
     }
-    const MOJOSHADER_parseData *pd = size ? MOJOSHADER_parse(MOJOSHADER_PROFILE_D3D, "main", (const unsigned char *)GPTR(code),
-        size, NULL, 0, NULL, 0, NULL, NULL, NULL) : NULL;
-    const char *text = pd && !pd->error_count ? pd->output : "// disassembly unavailable\n";
-    size_t length = disassembly_text_size(text);
-    MEM32(out) = make_buffer(text, (uint32_t)length + 1);
-    ((char *)GPTR(((dxbuffer_t *)void_com_host(MEM32(out)))->data))[length] = 0;
-    if (size && pd && !pd->error_count) remember_disassembly(text, length, code, size);
-    if (pd) MOJOSHADER_freeParseData(pd);
+    /* A stable marker, not a disassembly. Assemble gives back the bytecode
+     * remembered with it. No bytecode translator runs here. */
+    char marker[80];
+    uint64_t key = 0;
+    if (size && void_shaderlib_image_ref(GPTR(code), size, &key, NULL, NULL)) {
+        /* The marker names the original bytecode FNV stored in the image reference. */
+    } else if (size && void_shader_token_read(GPTR(code), size, &key, NULL, NULL)) {
+        /* The marker names the original bytecode, which is what assemble looks up. */
+    } else if (size) {
+        key = void_shader_bytecode_key(GPTR(code), size);
+    }
+    int n = snprintf(marker, sizeof marker, "%s%016llx\n", disassembly_marker, (unsigned long long)key);
+    if (n < 0) n = 0;
+    MEM32(out) = make_buffer(marker, (uint32_t)n + 1u);
+    if (size) remember_disassembly(marker, (size_t)n, code, size);
     return D3D_OK;
 }
 
@@ -1850,6 +2045,9 @@ static struct {
 
 static void converted_open(void)
 {
+    /* The Vulkan modes read the pack as the GLES mode does: d3d_gl_caps then
+     * holds the selected Vulkan driver's formats (system, Turnip, PanVK or the
+     * player's own), and the levels go to d3d_vk_upload_blocks. */
     char path[1200];
     snprintf(path, sizeof path, "%s/data/" TVTX_FILE, void_root_dir());
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1866,6 +2064,7 @@ static void converted_open(void)
     else if (h.magic != TVTX_MAGIC || h.version != TVTX_VERSION) why = "not a converted-texture pack of this version";
     else if (h.family != TVTX_ETC2 && h.family != TVTX_ASTC) why = "an unknown format";
     else if (h.family == TVTX_ASTC && !d3d_gl_caps.astc) why = "ASTC, which this GPU does not sample";
+    else if (h.family == TVTX_ETC2 && !d3d_gl_caps.etc2) why = "ETC2, which this driver does not sample";
     else if (h.index_offset < sizeof h || h.index_offset + (uint64_t)h.count * sizeof(tvtx_entry) != (uint64_t)st.st_size)
         why = "truncated";
     tvtx_entry *index = NULL;
@@ -1891,8 +2090,8 @@ static void converted_open(void)
     converted.family = h.family;
     converted.count = h.count;
     converted.index = index;
-    void_log("[d3dx] converted textures: %s, %u (%.0f MB)", h.family == TVTX_ASTC ? "ASTC 4x4" : "ETC2", h.count,
-        (double)st.st_size / 1e6);
+    void_log("[d3dx] converted textures: %s, %u (%.0f MB), read by %s", h.family == TVTX_ASTC ? "ASTC 4x4" : "ETC2", h.count,
+        (double)st.st_size / 1e6, void_draw_is_vulkan() ? "Vulkan" : "OpenGL ES");
 }
 
 /* The converted copy of a DXT DDS, or NULL. */
@@ -2225,7 +2424,7 @@ WINAPI_EXPORT(D3DX, D3DXLoadSurfaceFromSurface, 8)
     /* GPU to GPU between render-target formats: a framebuffer blit. */
     if (!src->sysmem && !dst->sysmem && !(src->container && src->container->sysmem) && !(dst->container && dst->container->sysmem) &&
         src->fmt->render_target && dst->fmt->render_target && src->format == dst->format) {
-        d3d_gl_blit(src, sr, dst, dr, (ARG(6) & 0xFF) >= 3 ? 2 : 1);
+        d3d_blit_selected(src, sr, dst, dr, (ARG(6) & 0xFF) >= 3 ? 2 : 1);
         return D3D_OK;
     }
     /* Otherwise through logical RGBA: decode or read back, resample, encode. */

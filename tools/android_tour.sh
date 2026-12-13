@@ -5,8 +5,8 @@
 # Env: VOID_RELEASE / VOID_GAME as for tools/android_live.sh.
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
 out=$1; shift
 mkdir -p "$out"
 BIN=void-arm64; [ -n "${VOID_RELEASE:-}" ] && BIN=void-arm64-$VOID_RELEASE

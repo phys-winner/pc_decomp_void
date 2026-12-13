@@ -1,11 +1,12 @@
 """Compile every static and procedural shader shipped in the prepared releases.
 
-Uses the game's Effects/static.xml, including its defines and all profiles
-allowed by a '>profile' entry. Results use android/host/d3dx9.c's exact key
-and join build/shadercache/results, which build_game_apk.py packages.
+Uses the game's Effects/static.xml and the retained tutorial material recipes.
+Results use android/host/d3dx9.c's exact key and join the PC compiler corpus
+in build/shadercache/results. shaderlib_native.py packages native stages.
 """
 import json
 import hashlib
+import itertools
 from pathlib import Path
 import struct
 import subprocess
@@ -47,9 +48,47 @@ def verify_tutorial_bytecode(results):
         assert hashlib.sha256(data).hexdigest() == shader["bytecode_sha256"], shader["key"]
 
 
+def sprout_shaders(tension=False):
+    """Sprout (tree), effect 17FEF5GKDOIWN. The guest packs its final
+    inputs after the preliminary compile. The layouts come from the original
+    renderer for each fog mode and active branch of this material graph."""
+    layout = json.loads((TUTORIAL_DIR / "sprout-layouts.json").read_text())
+    template = "94f8a4fde385f847.hlsl" if tension else "ef84496e11a83d3a.hlsl"
+    source = (TUTORIAL_DIR / template).read_bytes()
+    common = source[source.index(b"\n#if defined(profile_ps_1_1)"):source.index(b"\nhalf3 calcFog(")]
+    main = source[source.index(b"\nhalf4 main("):]
+    headers = [("\n".join(lines) + "\n").encode() for lines in layout["headers"]]
+    for mode, fog in layout["fog"].items():
+        tail = ("\n" + "\n".join(fog["lines"]) + "\n").encode() + main
+        switch = (False, True)
+        # All eight TotalLights declarations occur in retained renderer output.
+        # This unlit graph ignores its value, but it is part of the source hash.
+        for enabled, blended, hdr, lights in itertools.product(switch, (False,) if tension else switch,
+                                                               switch, range(8)):
+            body = common
+            if mode == "none":
+                body = body.replace(b"half4 FogColor;\n", b"")
+            body = body.replace(b"TotalLights = 0;", f"TotalLights = {lights};".encode())
+            if blended:
+                body = body.replace(b"output24 = input17;", b"output24 = input23;")
+            if not enabled:
+                if tension:
+                    body = body.replace(b"output15 = input14;", b"output15 = input0;")
+                else:
+                    body = body.replace(b"output25 = input24;", b"output25 = input2;")
+            branch = ("blended" if blended else "enabled") if enabled else "disabled"
+            final = fog["final"][branch]
+            for profile, flags, header in (("ps_3_0", 0x4412, fog["preliminary"]),
+                                           ("ps_3_0", 0x8410, final), ("ps_2_0", 0x8010, final)):
+                macros = (b"hdr_enabled=1\n" if hdr else b"") + f"profile_{profile}=1\nprofile_ps=1\n".encode()
+                key, data = request(headers[header] + body + tail, profile, macros, flags)
+                yield "sprout/" + key, key, data
+
+
 def shaders(index_name="research/vfs-index.json"):
     if index_name == "research/vfs-index.json":
         yield from tutorial_shaders()
+    yield from sprout_shaders(tension=index_name == "research/vfs-index.polish.json")
     # RendererD3D generates these before reading Effects/static.xml, even with an empty profile.
     source = (b"struct VS_INPUT {\nfloat4 Position: POSITION;\n};\n\n"
               b"float4x4 FullTransform: register(c0);\n\n"

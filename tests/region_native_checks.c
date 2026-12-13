@@ -32,7 +32,7 @@ static void initialize_native(unsigned kind, unsigned n) {
     if (kind == 7) MEM32(BOX + (n % 6) * 4) = n & 1 ? 0x7f812345u : 0xff800000u;
     if (kind == 8) MEM32(CTX + 12) = BOX;
     if (kind == 9) { MEM16(RECORDS) = 1; MEM16(RECORDS + 2) = 0; MEM8(RECORDS + 4) = 0; MEM32(CTX + 12) = RECORDS; }
-    if (kind == 10) g_fp_top = 1;
+    if (kind == 10) fp_push(1.0);
     if (kind == 11) MEM32(CTX + 20) = 0x7f812345u;
     if (kind == 12) put(BOX, 1e30f);
     if (kind == 14 || kind == 15) {
@@ -142,7 +142,7 @@ static void differential_sat(void) {
         initialize_native(0, 0);
         g_edx = BOX; g_esp = SP - 192; MEM32(g_esp + 4) = OBB;
         sat_enabled = mode != 0;
-        if (mode == 1) g_fp_top = 1;
+        if (mode == 1) fp_push(1.0);
         if (mode == 2) MEM32(BOX) = 0x7f812345u;
         if (mode == 3) { g_edx = g_esp - 124; memcpy(GPTR(g_edx), GPTR(BOX), 24); }
         state before = capture(); memcpy(initial_memory, memory, sizeof memory);
@@ -189,7 +189,7 @@ static void engine_case(unsigned reason, uint32_t engine_value, uint32_t rendere
     engine_epsilon = engine_value; renderer_epsilon = renderer_value;
     g_edx = BOX; g_esp = SP - 192; MEM32(g_esp + 4) = OBB;
     sat_enabled = reason != 1;
-    if (reason == 2) g_fp_top = 1;
+    if (reason == 2) fp_push(1.0);
     if (reason == 3) MEM32(BOX) = 0x7f812345u;
     if (reason == 4) MEM32(OBB + 24) = 0x3f800001u;
     if (reason == 5) { g_edx = g_esp - 124; memcpy(GPTR(g_edx), GPTR(BOX), 24); }

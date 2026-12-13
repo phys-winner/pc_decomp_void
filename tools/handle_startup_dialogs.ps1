@@ -3,11 +3,7 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $hostName = if ($NxCharacter) { 'void-x86-nxcharacter.exe' } elseif ($Renderer) { 'void-x86-renderer.exe' } elseif ($Media) { 'void-x86-media.exe' } elseif ($Sound) { 'void-x86-sound.exe' } elseif ($Filesystems) { 'void-x86-filesystems.exe' } elseif ($Engine) { 'void-x86-engine.exe' } elseif ($GameModule) { 'void-x86-gamemodule.exe' } else { 'void-x86.exe' }
 $expectedHost = [IO.Path]::GetFullPath((Join-Path $project "build\x86\$hostName"))
-$localConfig = Get-Content -LiteralPath (Join-Path $project 'port.json') -Raw | ConvertFrom-Json
-$gameRoot = $localConfig.game_directory
-if (![IO.Path]::IsPathRooted($gameRoot)) { $gameRoot = Join-Path $project $gameRoot }
-$gameRoot = [IO.Path]::GetFullPath($gameRoot)
-$expectedConfig = Join-Path $gameRoot 'bin\win32\Config.exe'
+$expectedConfig = 'C:\Program Files (x86)\Steam\steamapps\common\The Void\bin\win32\Config.exe'
 $warningText = 'Failed to choose the optimal settings preset for your video card. Minimum settings were selected.'
 
 function Test-SelectedParent($config, $hostProcess) {

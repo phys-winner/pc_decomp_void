@@ -186,7 +186,14 @@ WINAPI_EXPORT(K32, VirtualAlloc, 4)
     VLOG("[void] VirtualAlloc(%08X, %08X, %X, %X) = %08X", ARG(0), ARG(1), ARG(2), ARG(3), r);
     return r;
 }
-WINAPI_EXPORT(K32, VirtualFree, 3) { return (uint32_t)void_vm_free(ARG(0), ARG(1), ARG(2)); }
+int void_files_view_overlaps(uint32_t address, uint32_t size);
+WINAPI_EXPORT(K32, VirtualFree, 3)
+{
+    if (void_files_view_overlaps(ARG(0), ARG(1))) {
+        void_set_last_error(ERROR_INVALID_PARAMETER_); return 0;
+    }
+    return (uint32_t)void_vm_free(ARG(0), ARG(1), ARG(2));
+}
 WINAPI_EXPORT(K32, VirtualQuery, 3)
 {
     if (ARG(2) < 28) { void_set_last_error(ERROR_INSUFFICIENT_BUFFER_); return 0; }

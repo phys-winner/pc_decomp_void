@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 root = Path(__file__).resolve().parents[1]
-original = Path(os.environ["ProgramData"]) / "Ice-pick Lodge/Void"
+original = Path('C:/ProgramData/Ice-pick Lodge/Void')
 sources = {n: (original/n).read_bytes() for n in ['rcfg.xml','scfg.xml']}
 source_hashes = {n: hashlib.sha256(b).hexdigest() for n,b in sources.items()}
 profile = Path(tempfile.mkdtemp(prefix='fixture-',dir=root/'build/native-ui/backend'))

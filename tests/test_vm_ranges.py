@@ -72,6 +72,9 @@ static int madvise(void *p,size_t n,int why) {
 static void *mmap(void *p,size_t n,int prot,int flags,int fd,off_t offset) {
     (void)prot;(void)flags;(void)fd;(void)offset;assert(n);++maps;return p;
 }
+void void_files_note_protect(uint32_t address,uint32_t size,uint32_t protect) {
+    (void)address;(void)size;(void)protect;
+}
 #include "production.h"
 static void reset(void) {
     memset(page_state,0,sizeof page_state);memset(page_protect,0,sizeof page_protect);

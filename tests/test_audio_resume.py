@@ -1,6 +1,5 @@
 """Run the Android audio backend with AAudio failures and lifecycle changes."""
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -16,18 +15,9 @@ def main():
     out.mkdir(exist_ok=True)
     source = (ROOT / "android/host/android_main.c").read_text(encoding="utf-8")
     audio = source[source.index("static AAudioStream *stream;"):source.rindex("#endif")]
-    sound = (ROOT / "android/host/dsound.c").read_text(encoding="utf-8")
-    mixer = sound[sound.index("struct dsbuf {"):sound.index("\n/* VOID_DSOUND_TRACE")]
-    mixer += sound[sound.index("static float sample_at"):sound.index("static void *mixer_main")]
-    mixer += "\n".join(re.search(r"COM_METHOD\(lst, " + method + r", \d\).*?^\}", sound, re.M | re.S).group()
-                       for method in ("GetAllParameters", "SetAllParameters"))
-    trace = sound[sound.index('    const char *trace = getenv("VOID_DSOUND_TRACE");'):]
-    trace = trace[:trace.index("    MEM32(ARG(1))")]
-    mixer += "\nstatic int trace_enabled(void) { int dstrace;\n" + trace + "return dstrace; }\n"
-    mixer = "int void_audio_is_paused(void) { return audio_paused; }\n" + mixer
     fixture = (ROOT / "tests/audio_resume_probe.c").read_text(encoding="utf-8")
     generated = out / "probe.c"
-    generated.write_text(fixture.replace("/* PRODUCTION */", audio + "\n" + mixer), encoding="utf-8")
+    generated.write_text(fixture.replace("/* PRODUCTION */", audio + "\n"), encoding="utf-8")
     _, env, _ = compiler_environment()
     env["LIB"] = env["LIB"].replace("\\x86", "\\x64")
     exe = out / "probe.exe"
@@ -51,9 +41,16 @@ def main():
 #include <pthread.h>
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
 static _Atomic int audio_paused;
 static void void_log(const char *fmt, ...) { (void)fmt; }
+static uint32_t void_audio_callback_fill(int16_t *dst, uint32_t frames) {
+    if (dst && frames) memset(dst, 0, (size_t)frames * 2u * sizeof(int16_t));
+    return frames;
+}
+static void void_audio_note_xrun(int32_t count) { (void)count; }
+static const char *void_audio_queue_name(void) { return "native-callback"; }
 """ + audio)
     linked = subprocess.run([str(CLANG), "--target=aarch64-linux-android26", "-O2", "-std=c11", "-shared", "-fPIC",
                              "-Wl,--no-undefined", str(api26), "-laaudio", "-ldl", "-lm", "-pthread",

@@ -6,8 +6,8 @@
 # symbols (report in build/android-profile.txt).
 set -e
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
 INPUT="$1"
 WAIT="${2:-120}"
 DURATION="${3:-10}"

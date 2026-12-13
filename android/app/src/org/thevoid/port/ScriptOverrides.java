@@ -7,6 +7,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,7 +23,11 @@ import org.json.JSONObject;
  *  Properties.vfs, repaired scene/audio assets, and loose data files (actions.xml). Each patch is made from one release's original, so a
  *  file goes into <data>/overrides (android/host/files.c serves it to the
  *  game as a loose file) only when the running release's original has the
- *  same SHA-256; overrides of other releases are removed. */
+ *  same SHA-256; overrides of other releases are removed. A Properties,
+ *  Sounds or Textures file is hashed from data\ first and, only when that
+ *  resource directory is absent, from the same folder at the game root.
+ *  A translated loose file therefore does not receive a patch built from
+ *  the archived original. */
 final class ScriptOverrides {
     private ScriptOverrides() { }
 
@@ -47,14 +53,14 @@ final class ScriptOverrides {
              * keyed by that file, its "source". */
             for (String path : sources) {
                 int slash = path.indexOf('\\');
-                if (slash < 0) {   /* a loose file of the data folder */
+                if (slash < 0) {   /* a loose file of the data folder, never a root fallback */
                     File loose = file(new File(gameDir, "data"), path);
-                    if (loose.isFile()) originals.put(path, sha256(readAll(loose)));
+                    if (plainFile(loose)) originals.put(path, sha256(readAll(loose)));
                     continue;
                 }
                 if (slash == 0) continue;
-                File loose = file(new File(gameDir, "data"), path);
-                if (loose.isFile()) {
+                File loose = resourceFile(gameDir, path);
+                if (plainFile(loose)) {
                     originals.put(path, sha256(readAll(loose)));
                     continue;
                 }
@@ -92,6 +98,60 @@ final class ScriptOverrides {
         }
         android.util.Log.i("TheVoid", "script overrides for this release: " + installed);
         return installed;
+    }
+
+    /** Properties, Sounds or Textures as the engine will read them.
+     *  data/<resource> wins as a whole when that directory is real. Otherwise
+     *  the same directory at the game root is used. Other paths stay under
+     *  data and are not looked up beside it. */
+    static File resourceFile(File gameDir, String path) {
+        String norm = path.replace('\\', '/');
+        while (norm.startsWith("/")) norm = norm.substring(1);
+        int slash = norm.indexOf('/');
+        String top = slash < 0 ? norm : norm.substring(0, slash);
+        File underData = file(new File(gameDir, "data"), norm);
+        if (!looseResource(top)) return underData;
+        if (dataResourcePresent(gameDir, file(new File(gameDir, "data"), top))) return underData;
+        File atRoot = file(gameDir, norm);
+        if (!insideGame(gameDir, atRoot)) return underData;
+        return atRoot.exists() ? atRoot : underData;
+    }
+
+    private static boolean looseResource(String top) {
+        return top.equalsIgnoreCase("Properties") || top.equalsIgnoreCase("Sounds") || top.equalsIgnoreCase("Textures");
+    }
+
+    private static boolean plainFile(File file) {
+        try { return file.isFile() && !Files.isSymbolicLink(file.toPath()); }
+        catch (Exception e) { return false; }
+    }
+
+    /** The data resource is present, so the root copy is not consulted.
+     *  A link counts as present: the normal data walk owns it. */
+    private static boolean dataResourcePresent(File gameDir, File dir) {
+        try {
+            if (!dir.exists() && !Files.isSymbolicLink(dir.toPath())) return false;
+            Path root = gameDir.getAbsoluteFile().toPath().normalize();
+            Path path = dir.getAbsoluteFile().toPath().normalize();
+            return path.startsWith(root);
+        } catch (Exception e) { return false; }
+    }
+
+    private static boolean insideGame(File gameDir, File candidate) {
+        try {
+            Path root = gameDir.getAbsoluteFile().toPath().normalize();
+            Path path = candidate.getAbsoluteFile().toPath().normalize();
+            if (!path.startsWith(root)) return false;
+            Path existing = null;
+            for (Path at = path; at != null; at = at.getParent()) {
+                if (Files.isSymbolicLink(at)) return false;
+                if (existing == null && Files.exists(at)) existing = at;
+                if (at.equals(root)) break;
+            }
+            if (existing == null) return false;
+            /* toRealPath follows a directory junction, which is not a symlink. */
+            return existing.toRealPath().startsWith(root.toRealPath());
+        } catch (Exception e) { return false; }
     }
 
     /** A file of dir by case-insensitive name. */

@@ -9,9 +9,9 @@
 #define VOID_D3D9_INTERNAL_H
 
 #include "com.h"
+#include "void_shaderlib.h"
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
-#include "../../reference/mojoshader/mojoshader.h"
 
 /* Interface IDs (d3d9.h), checked against the system d3d9.dll. */
 static const uint8_t IID_IUnknown[16] = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46};   /* {00000000-0000-0000-C000-000000000046} */
@@ -119,6 +119,7 @@ struct d3d_surface {
     uint32_t face, level;
     GLuint gl;                    /* standalone surfaces: own GL texture */
     uint32_t gw, gh;              /* standalone surfaces: the GL texture's size (a scaled target's is larger) */
+    void *vk;                     /* standalone surfaces: the Vulkan image (d3d9_vk.c), NULL until used */
     uint32_t sysmem;              /* SYSTEMMEM/SCRATCH: persistent guest storage */
     uint32_t pitch;
     /* Lock state */
@@ -152,6 +153,8 @@ struct d3d_texture {
     GLenum gl_internal;
     int compressed;               /* gl_internal holds blocks: uploads are glCompressedTexSubImage */
     int converted;                /* a converted copy: a write by the game goes back to the DXT path */
+    void *vk;                     /* the Vulkan image (d3d9_vk.c), NULL until used */
+    int vk_only;                  /* Vulkan holds the texels: the GL object is a 1x1 stand-in, never uploaded to */
 };
 
 typedef struct d3d_buffer {
@@ -165,6 +168,8 @@ typedef struct d3d_buffer {
     uint32_t dirty_lo, dirty_hi;
     int discard_pending;
     int overwrite_pending;        /* a lock without D3DLOCK_NOOVERWRITE since the last flush */
+    uint32_t writes;              /* writing locks so far (Vulkan mirror generation) */
+    void *vk;                     /* Vulkan mirror (d3d9_vk.c), or NULL */
 } d3d_buffer;
 
 typedef struct d3d_vertex_element {
@@ -186,10 +191,14 @@ typedef struct d3d_shader {
     int pixel;
     uint8_t *bytecode;
     uint32_t size;
-    const MOJOSHADER_parseData *parse;
+    void_reflect reflect;         /* preconverted; no bytecode translator */
+    uint32_t missing_bgra_inputs; /* already reported for this shader */
     uint32_t hud_tag;             /* a compositor identifying a screen (hud.h) */
-    uint8_t *parse_code;          /* bytecode MojoShader parses, if patched */
-    uint32_t parse_size;
+    const uint32_t *spirv;        /* immortal bytes only; a library stage keeps the module id */
+    uint32_t spirv_words;
+    uint32_t spirv_mod;           /* library module index, or UINT32_MAX */
+    uint32_t spirv_gen;           /* library generation captured with spirv_mod */
+    int stand_in;
     GLuint gl_plain;              /* compiled without variants */
     char *source;                 /* patched GLSL */
     uint32_t sampler_types;       /* 2 bits per sampler from the bytecode */
@@ -317,7 +326,8 @@ void d3d_stateblock_apply(d3d_stateblock *sb);
 typedef struct { uint32_t max_texture, max_3d_texture, max_draw_buffers; float max_anisotropy; } d3d_gl_limits_t;
 extern d3d_gl_limits_t d3d_gl_limits;
 /* Block formats the GPU samples directly (ETC2 is GLES 3.0 core). */
-typedef struct { int s3tc, astc; } d3d_gl_caps_t;
+/* In the Vulkan modes these are the selected Vulkan driver's (void_vk_caps): BC1-3, ASTC 4x4, ETC2. */
+typedef struct { int s3tc, astc, etc2; } d3d_gl_caps_t;
 extern d3d_gl_caps_t d3d_gl_caps;
 int d3d_gl_init(void);
 void d3d_gl_present(d3d_device *dev);
@@ -335,6 +345,8 @@ void d3d_gl_blit(d3d_surface *src, const uint32_t *src_rect, d3d_surface *dst, c
 void d3d_gl_read_surface(d3d_surface *src, uint32_t dst_mem, uint32_t dst_pitch);
 void d3d_gl_fill(d3d_surface *dst, const uint32_t *rect, uint32_t color);
 void d3d_gl_dump_frame(d3d_device *dev, const char *path);
+/* RGBA8 of the backbuffer. Row 0 is the GL bottom row. Caller frees *out. */
+int d3d_gl_read_presented(uint8_t **out, uint32_t *width, uint32_t *height);
 
 /* d3d9_shader.c */
 d3d_shader *d3d_shader_create(d3d_device *dev, int pixel, uint32_t bytecode);
@@ -360,6 +372,8 @@ void d3d_texture_upload_rect(d3d_texture *t, uint32_t face, uint32_t level, uint
     const uint8_t *data, uint32_t pitch);
 
 int d3d_trace_active(void);
+int d3d_hud_draw_state(d3d_device *d, const d3d_shader *ps, uint32_t samplers, const void *up_vertices,
+    uint32_t up_stride, uint32_t start_vertex, uint32_t vertex_count, int indexed);
 
 /* d3d9_ff.c */
 int d3d_ff_bind(d3d_device *dev, int *attr_count, int *usage, int *index, uint32_t *stage_mask);

@@ -3,8 +3,8 @@
 #   tools/android_dev.sh [--no-build] [host args...]
 set -e
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
 cd "$(dirname "$0")/.."
 if [ "$1" != "--no-build" ]; then
     python tools/build_android.py --jobs 12 2>&1 | grep -v "^\[progress\]" | grep -v "nfences\|^ 4002\|      |  \|In file included from.*memory.c\|^1 warning generated\|^\[warn\] android/host/memory.c" | tail -30

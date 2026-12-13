@@ -56,8 +56,7 @@ def dispatch_entries(directory):
 
 
 def prepare():
-    config = json.loads((ROOT / "port.json").read_text())
-    source = ROOT / config["d3dx_compiler"]
+    source = ROOT / "research/ida" / SPEC["file"]
     raw = source.read_bytes()
     if sha256(raw) != SPEC["sha256"]:
         raise ValueError("d3dx9_36.dll hash mismatch (expand DirectX/Nov2007_d3dx9_36_x86.cab)")
@@ -87,13 +86,16 @@ def prepare():
 
 
 def scoped_catalog():
-    """Use the checked-in shader-compiler subtree; no local analysis is needed."""
-    reachable = {int(x, 16) for x in json.loads((ROOT / "config/D3DXCompiler.reachable.json").read_text())}
-    catalog = ROOT / "config/D3DXCompiler.functions.json"
-    rows = json.loads(catalog.read_text())
-    if {r["address"] for r in rows} != reachable or len(rows) != len(reachable):
-        raise ValueError("D3DXCompiler catalog differs from the reachable set")
-    return rows, sha256(catalog.read_bytes())
+    """The shader-compiler subtree (config/D3DXCompiler.reachable.json), with
+    each function's size from the Capstone catalog for provenance. Written to
+    config/D3DXCompiler.functions.json; its addresses seed the lift."""
+    reachable = [int(x, 16) for x in json.loads((ROOT / "config/D3DXCompiler.reachable.json").read_text())]
+    capstone_path = ROOT / "research/ida/d3dx9_36.capstone.json"
+    capstone = json.loads(capstone_path.read_text())
+    sizes = {f["address"]: f["size"] for f in capstone["functions"]}
+    rows = [{"address": a, "size": sizes.get(a, 0)} for a in sorted(set(reachable))]
+    (ROOT / "config/D3DXCompiler.functions.json").write_text(json.dumps(rows, indent=1) + "\n")
+    return rows, sha256(capstone_path.read_bytes())
 
 
 def main():

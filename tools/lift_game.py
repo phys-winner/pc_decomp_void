@@ -39,18 +39,25 @@ class CheckedLifter(Lifter):
         return predicates.get(condition, condition)
 
     def lift_instruction(self, instruction):
+        self._begin_instruction(instruction)
+        try:
+            return self._checked_instruction(instruction)
+        finally:
+            self._address16=False;self._math_memory=False;self._safe_mmx_memory=False
+
+    def _checked_instruction(self, instruction):
         mnemonic = instruction.mnemonic.split()[-1]
         if mnemonic == "pause":
             # Spin-wait hint. The spinning loop's back edge already yields the machine.
             return [f"/* pause */ /* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */"]
         if mnemonic == "fsincos":
-            return [f"{{ double _a = _st[0]; _st[0] = sin(_a); fp_push(cos(_a)); }} _fpu_cmp = 1; "
-                    f"/* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */"]
+            return [f"{{ g_st_i64[0] = 0; /* invalidate FILD shadow */ {{ double _a = _st[0]; _st[0] = sin(_a); fp_push(cos(_a)); }} _fpu_cmp = 1; "
+                    f"/* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */ }}"]
         if mnemonic in ("fprem", "fprem1"):
             if instruction.operands:
                 return [f'void_lift_trap(0x{instruction.address:08X}u, "unsupported FPREM operands");']
-            return [f"void_fpu_remainder(0x{instruction.address:08X}u, {int(mnemonic == 'fprem1')}); "
-                    f"/* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */"]
+            return [f"{{ g_st_i64[0] = 0; /* invalidate FILD shadow */ void_fpu_remainder(0x{instruction.address:08X}u, {int(mnemonic == 'fprem1')}); "
+                    f"/* 0x{instruction.address:08X}: {instruction.mnemonic} {instruction.op_str} */ }}"]
         if mnemonic in ("movsb", "movsw", "movsd"):
             prefixes = []
             for byte in instruction.bytes:

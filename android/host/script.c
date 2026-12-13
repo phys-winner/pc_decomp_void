@@ -15,6 +15,7 @@
  *   memfind <word>        log guest addresses holding the word as UTF-16 (debugging)
  *   shot                  dump the next presented frame to <data>/frames
  *   trace                 trace the next frame (see VOID_TRACE_FRAME in d3d9_gl.c)
+ *   census                log the next frame's draws without reading them back
  *   shaderwarm [first last] pregenerate the effect library or an effect range (1..N)
  *   physicsfast <0|1>     compare original and optimized PhysX/debug-line leaves
  *   regionfast <0|1>      compare original and native weighted region lighting
@@ -45,6 +46,7 @@
 
 void d3d_request_frame_dump(void);
 void d3d_request_trace(void);
+void d3d_request_census(void);
 void d3d_request_camera_log(int frames);
 void void_renderer_native_enable(int enabled);
 void void_physics_native_enable(int enabled);
@@ -193,6 +195,8 @@ static void run_event(const script_event *e)
         d3d_request_frame_dump();
     } else if (!strcmp(e->action, "trace")) {
         d3d_request_trace();
+    } else if (!strcmp(e->action, "census")) {
+        d3d_request_census();
     } else if (!strcmp(e->action, "camera")) {
         d3d_request_camera_log(e->a > 0 ? e->a : 60);
     } else if (!strcmp(e->action, "rendererfast")) {

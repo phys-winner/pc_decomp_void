@@ -920,8 +920,10 @@ final class Controls extends FrameLayout implements Choreographer.FrameCallback,
         settings.loadLook(gameSettings);
         if (!nativeMenu) return;
         boolean gyro = settings.gyro, left = settings.leftHanded;
+        int oldFpsLimit = settings.fpsLimit;
         float size = settings.buttonScale, opacity = settings.buttonOpacity;
         settings.loadFromGame(gameSettings);
+        if (oldFpsLimit != settings.fpsLimit) activity.fpsChanged();
         hardware.settings(gameSettings);
         activity.applyPortSettings();
         haptics.setEnabled(settings.vibration);
@@ -1835,8 +1837,11 @@ final class Controls extends FrameLayout implements Choreographer.FrameCallback,
             new int[] {0, 1}, settings.textureQuality, v -> { settings.textureQuality = v; changed.run(); }));
         box.addView(choice(Settings.T_LIGHTING, new int[] {Settings.T_LOW, Settings.T_MEDIUM, Settings.T_HIGH},
             new int[] {2, 1, 0}, settings.lightmapQuality, v -> { settings.lightmapQuality = v; changed.run(); }));
-        box.addView(choice(Settings.T_SOUND, new int[] {Settings.T_SOUND_LOW, Settings.T_SOUND_HIGH},
-            new int[] {22, 44}, settings.soundRate, v -> { settings.soundRate = v; changed.run(); }));
+        boolean highAudioOnly = settings.highAudioOnly();
+        box.addView(choice(Settings.T_SOUND, highAudioOnly ? new int[] {Settings.T_SOUND_HIGH}
+                : new int[] {Settings.T_SOUND_LOW, Settings.T_SOUND_HIGH},
+            highAudioOnly ? new int[] {44} : new int[] {22, 44}, settings.publishedSoundRate(),
+            v -> { settings.soundRate = v; changed.run(); }));
         box.addView(restart);
         changed.run();
     }

@@ -11,8 +11,8 @@
 # void-arm64-tension, /sdcard/TheVoid/game-polish and lifted-tension.
 set -e
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
 DIR=/data/local/tmp/void
 LIVE=$DIR/live.txt
 FRAMES=/sdcard/TheVoid/userdata/frames

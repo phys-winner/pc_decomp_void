@@ -117,142 +117,71 @@ public final class ShaderCacheInstallTest {
     public static void main(String[] args) throws Exception {
         nativeWork();
         root = new File(args[0]);
-        File assets = new File(root, "assets"), index = new File(assets, "shadercache/index.txt");
+        File assets = new File(root, "assets");
         Context context = new Context(assets);
-        put(index, A + "\n\n " + B + " \n" + C + "\n");
-        put(new File(assets, "shadercache/" + A), "apk-bytecode");
-        put(new File(assets, "shadercache/" + B), "hr=80004005\nexpected compile error");
-        put(new File(assets, "shadercache/" + C), "apk-bytecode-c");
-        File first = data("first");
-        put(cached(first, A), "profile-bytecode");
-        put(cached(first, C), "");
-        put(cached(first, "apk"), "old marker");
-        assert install(context, first, 3).equals(Arrays.asList(0, 1, 2, 3));
-        assert read(cached(first, A)).equals("profile-bytecode") : "keep valid per-profile cache";
-        assert read(cached(first, C)).equals("apk-bytecode-c") : "repair empty outputs";
-        assert !cached(first, C + ".part").exists() && !cached(first, "apk.part").exists();
-        assert install(context, first, 3).equals(Arrays.asList(3)) : "warm launch uses completed marker";
-        Files.delete(cached(first, B).toPath());
-        assert install(context, first, 3).equals(Arrays.asList(0, 1, 2, 3)) : "marker must not conceal missing files";
-        assert read(cached(first, B)).contains("expected compile error");
+        File missing = data("missing-library");
+        boolean failed = false;
+        try { ShaderCache.install(context, missing, (done, count) -> { }); }
+        catch (IOException expected) { failed = true; }
+        assert failed : "a missing native library must fail preparation";
+        assert !new File(missing, "void_shaderlib.map").exists();
+        assert !new File(missing, "shadercache").exists();
+        assert !new File(missing, "shaderpack.bin").exists();
 
-        File failed = data("missing-asset");
-        Files.delete(new File(assets, "shadercache/" + C).toPath());
-        fails(context, failed);
-        assert !cached(failed, "apk").exists();
-        assert cached(failed, A).isFile() && cached(failed, B).isFile();
-        put(new File(assets, "shadercache/" + C), "retry-bytecode");
-        assert install(context, failed, 3).equals(Arrays.asList(0, 1, 2, 3));
-        assert read(cached(failed, C)).equals("retry-bytecode");
+        byte[] library = new byte[64];
+        library[0] = 'V'; library[1] = 'S'; library[2] = 'L'; library[3] = 'N';
+        put(new File(assets, "void_shaderlib.bin"), new String(library, StandardCharsets.ISO_8859_1));
+        List<Integer> progress = new ArrayList<>();
+        File first = data("mapped");
+        ShaderCache.install(context, first, (done, count) -> {
+            assert count == 1 && done == 1;
+            progress.add(done);
+        });
+        assert progress.equals(Arrays.asList(1));
+        String map = read(new File(first, "void_shaderlib.map"));
+        assert map.startsWith("offset=0\nlength=64\napk=" + assets.getAbsolutePath() + "\n") : map;
+        assert map.contains("\nsha256=") && map.trim().endsWith(map.substring(map.indexOf("sha256=") + 7, map.indexOf("sha256=") + 7 + 64));
+        String digest = map.substring(map.indexOf("sha256=") + 7, map.indexOf("sha256=") + 7 + 64);
+        assert digest.matches("[0-9a-f]{64}");
+        java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+        StringBuilder hex = new StringBuilder();
+        for (byte b : sha.digest(library)) hex.append(String.format("%02x", b));
+        assert digest.equals(hex.toString());
+        String again = map;
+        ShaderCache.install(context, first, (done, count) -> { assert done == 1 && count == 1; });
+        assert read(new File(first, "void_shaderlib.map")).equals(again) : "an unchanged apk range is not rewritten";
+        assert !new File(first, "shadercache").exists();
+        assert !new File(first, "shaderpack.bin").exists();
+        assert !new File(first, "void_shaderlib.bin").exists() : "the library is mapped, not copied";
 
-        File empty = data("empty-asset");
-        put(new File(assets, "shadercache/" + C), "");
-        fails(context, empty);
-        assert !cached(empty, "apk").exists() && !cached(empty, C).exists();
-        put(new File(assets, "shadercache/" + C), "restored");
+        byte[] bigger = new byte[80];
+        System.arraycopy(library, 0, bigger, 0, library.length);
+        put(new File(assets, "void_shaderlib.bin"), new String(bigger, StandardCharsets.ISO_8859_1));
+        ShaderCache.install(context, first, (done, count) -> { });
+        String grown = read(new File(first, "void_shaderlib.map"));
+        assert grown.contains("length=80\n") && !grown.equals(again);
 
-        File blocked = data("blocked-output");
-        put(new File(cached(blocked, C), "blocker"), "keep");
-        fails(context, blocked);
-        assert read(new File(cached(blocked, C), "blocker")).equals("keep");
-        assert !cached(blocked, "apk").exists() && !cached(blocked, C + ".part").exists();
+        String warmName = "0000000000000001.bin";
+        byte[] recipe = "gl-recipe".getBytes(StandardCharsets.UTF_8);
+        String warmDigest = String.format("%064x", new java.math.BigInteger(1, java.security.MessageDigest.getInstance("SHA-256").digest(recipe)));
+        put(new File(assets, "shaderwarm/index.txt"), warmName + " " + recipe.length + " " + warmDigest + "\n");
+        put(new File(assets, "shaderwarm/" + warmName), "gl-recipe");
+        File warm = data("warm");
+        ShaderCache.install(context, warm, (done, count) -> { assert done == 1 && count == 1; });
+        assert read(new File(warm, "shaderwarm/" + warmName)).equals("gl-recipe");
+        put(new File(assets, "shaderwarm/index.txt"), "../escape.bin 1 " + warmDigest + "\n");
+        boolean warmFailed = false;
+        try { ShaderCache.install(context, data("bad-warm"), (done, count) -> { }); }
+        catch (IOException expected) { warmFailed = true; }
+        assert warmFailed;
+        new File(assets, "shaderwarm/index.txt").delete();
 
-        File changed = data("changed-apk");
-        install(context, changed, 3);
-        String oldMarker = read(cached(changed, "apk"));
-        String extra = "0000000000000004.bin";
-        put(index, A + "\n" + B + "\n" + C + "\n" + extra + "\n");
-        boolean updateFailed = false;
-        try { install(context, changed, 4); }
-        catch (IOException expected) { updateFailed = true; }
-        assert updateFailed && read(cached(changed, "apk")).equals(oldMarker);
-        put(new File(assets, "shadercache/" + extra), "update");
-        assert install(context, changed, 4).equals(Arrays.asList(0, 1, 2, 3, 4));
-        assert !read(cached(changed, "apk")).equals(oldMarker);
-
-        File cancelled = data("cancelled");
-        put(index, A + "\n" + B + "\n" + C + "\n");
+        Thread.currentThread().interrupt();
         boolean interrupted = false;
-        try {
-            ShaderCache.install(context, cancelled, (done, count) -> {
-                if (done == 1) Thread.currentThread().interrupt();
-            });
-        } catch (InterruptedIOException expected) { interrupted = true; }
+        try { ShaderCache.install(context, data("cancel"), (done, count) -> { }); }
+        catch (InterruptedIOException expected) { interrupted = true; }
         finally { Thread.interrupted(); }
-        assert interrupted && !cached(cancelled, "apk").exists();
-        assert cached(cancelled, A).isFile() && !cached(cancelled, B).exists();
-        install(context, cancelled, 3);
-
-        File invalid = data("invalid-index");
-        for (String name : new String[] {"../escape.bin", "..\\escape.bin", "/absolute.bin", "apk", "x.bin"}) {
-            put(index, name + "\n");
-            fails(context, invalid);
-            assert !invalid.exists();
-        }
-        put(index, "\n");
-        assert install(context, data("no-shaders"), 0).equals(Arrays.asList(0));
-
-        put(index, manifest(assets, A, B, C));
-        File verified = data("verified-manifest");
-        put(cached(verified, A), "bad-bytecode");
-        install(context, verified, 3);
-        assert read(cached(verified, A)).equals("apk-bytecode") : "repair nonempty corrupt private copy";
-        assert install(context, verified, 3).equals(Arrays.asList(3));
-        put(cached(verified, A), "bad-bytecode");
-        assert cached(verified, A).length() == new File(assets, "shadercache/" + A).length();
-        install(context, verified, 3);
-        assert read(cached(verified, A)).equals("apk-bytecode") : "matching marker must not conceal same-size corruption";
-        String previousMarker = read(cached(verified, "apk"));
-        put(new File(assets, "shadercache/" + A), "new-bytecode");
-        put(index, manifest(assets, A, B, C));
-        install(context, verified, 3);
-        assert read(cached(verified, A)).equals("new-bytecode") && !read(cached(verified, "apk")).equals(previousMarker)
-            : "corrected output with the same filename must migrate";
-        put(new File(assets, "shadercache/" + A), "bad-bytecode");
-        fails(context, data("corrupt-bundled-data"));
-        assert !cached(data("corrupt-bundled-data"), "apk").exists();
-        for (String metadata : new String[] {"0 abc", "10 abc", "-1 " + new String(new char[64]).replace('\0', 'a'),
-                "999999999999999999999999 abc", "10", "10 abc extra"}) {
-            put(index, A + " " + metadata + "\n");
-            fails(context, data("invalid-metadata"));
-        }
-        // Duplicate shaders: a fourth field names the one shipped content they
-        // share, installed as a symbolic link (a copy where links are refused)
-        // with no asset of its own.
-        String dup = "0000000000000009.bin";
-        put(new File(assets, "shadercache/" + A), "shared-bytecode");
-        put(index, manifest(assets, A, B) + aliasOf(assets, dup, A));
-        File deduped = data("deduped");
-        assert install(context, deduped, 3).equals(Arrays.asList(0, 1, 2, 3));
-        assert read(cached(deduped, dup)).equals("shared-bytecode") : "a duplicate installs its shared content";
-        assert read(cached(deduped, A)).equals("shared-bytecode");
-        assert !new File(assets, "shadercache/" + dup).exists() : "a duplicate ships no asset of its own";
-        assert install(context, deduped, 3).equals(Arrays.asList(3)) : "warm launch keeps the links";
-        Files.delete(cached(deduped, dup).toPath());
-        assert install(context, deduped, 3).equals(Arrays.asList(0, 1, 2, 3)) : "a lost duplicate is relinked";
-        assert read(cached(deduped, dup)).equals("shared-bytecode");
-        String aa = new String(new char[64]).replace('\0', 'a');
-        put(index, manifest(assets, A, B) + dup + " 10 " + aa + " " + dup + "\n");
-        fails(context, data("self-alias"));
-        put(index, manifest(assets, A, B) + C + " 10 " + aa + " notahex.bin\n");
-        fails(context, data("bad-alias-target"));
-
-        put(index, manifest(assets, A, B, C));
-        File warmIndex = new File(assets, "shaderwarm/index.txt"), warmAsset = new File(assets, "shaderwarm/" + A);
-        put(warmIndex, manifest(assets, A));
-        put(warmAsset, read(new File(assets, "shadercache/" + A)));
-        File warmData = data("warm-programs"), warmCopy = new File(warmData, "shaderwarm/" + A);
-        install(context, warmData, 3);
-        assert read(warmCopy).equals(read(warmAsset));
-        put(warmCopy, "same-size-x");
-        install(context, warmData, 3);
-        assert read(warmCopy).equals(read(warmAsset)) : "repair corrupt program recipes even with a complete stage cache";
-        put(warmAsset, "mismatch");
-        fails(context, data("bad-warm-program"));
-        put(warmIndex, "../escape.bin 10 " + new String(new char[64]).replace('\0', 'a'));
-        fails(context, data("bad-warm-name"));
-        put(warmIndex, A + " 999999999999999999999999999999 " + new String(new char[64]).replace('\0', 'a'));
-        fails(context, data("bad-warm-size"));
-        System.out.println("PASS: installer progress/retry/cancel and native loading badge: stalls, recovery, quick loads, videos and resume");
+        assert interrupted : "mapping a library must observe cancellation";
+        System.out.println("PASS: native library map, no shadercache/shaderpack copy, warmup, badge");
     }
 }

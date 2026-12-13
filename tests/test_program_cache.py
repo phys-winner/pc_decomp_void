@@ -20,10 +20,11 @@ def main():
     compiler, env, _ = compiler_environment()
 
     def compile_source(text, name, flags=()):
-        (out / "shader-warm.h").write_text(re.sub(r"^#include .*\n", "", text, flags=re.M))
+        body = re.sub(r"^#include .*\n", "", text, flags=re.M)
+        (out / "shader-warm.h").write_text('#include "void_shaderlib.h"\n' + body)
         exe = out / (name + ".exe")
         result = subprocess.run([str(compiler), "/nologo", "/O2", "/W4", "/D_CRT_SECURE_NO_WARNINGS",
-                                 "/I" + str(out), "/I" + str(ROOT / "tests"), *flags,
+                                 "/I" + str(out), "/I" + str(ROOT / "android/host"), "/I" + str(ROOT / "tests"), *flags,
                                  str(ROOT / "tests/program_cache_probe.c"), "/Fo" + str(out / (name + ".obj")),
                                  "/Fe" + str(exe)], env=env, capture_output=True, text=True)
         (out / (name + "-build.log")).write_text(result.stdout + result.stderr)

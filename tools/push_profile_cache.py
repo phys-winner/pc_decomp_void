@@ -13,7 +13,7 @@ German), Turgor (Russian), Tension (Polish). The 2009 releases ship the same
 Effects.vfs, so when this PC only ran another of them its caches serve as well;
 the Polish one has no PC cache here and starts from its own Void\\Cache.
 
-    python tools/push_profile_cache.py [--serial SERIAL] [--title Turgor] [--force]
+    python tools/push_profile_cache.py --serial SERIAL [--title Turgor] [--force]
 """
 import argparse
 import hashlib
@@ -21,11 +21,10 @@ import os
 from pathlib import Path
 import subprocess
 
-from toolchain import ADB
-
 from void_profile import profile_title
 
-PC_GAMES = Path(os.environ.get("PUBLIC", Path.home().parent / "Public")) / "Documents/My Games"
+ADB = os.environ.get("ADB", str(Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platform-tools/adb.exe"))
+PC_GAMES = Path(r"C:\Users\Public\Documents\My Games")
 # Effects.vfs is the same in the English, Russian and German releases (2009);
 # the Polish "Tension" (2008) has its own, and only its Void\Cache fits it.
 SHARED_EFFECTS = ("Void", "Turgor")
@@ -37,8 +36,7 @@ def adb(serial, *args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL"),
-                        required=not (os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL")))
+    parser.add_argument("--serial", default=os.environ.get("VOID_SERIAL"), required=not os.environ.get("VOID_SERIAL"))
     parser.add_argument("--force", action="store_true", help="Replace cache files the device already has")
     parser.add_argument("--title", default=profile_title(), help="Profile folder (data/info.xml EngTitle)")
     args = parser.parse_args()
@@ -47,7 +45,7 @@ def main():
     if PC_CACHE is None:
         print(f"no PC cache for {args.title}: the device seeds it from the release's Void\\Cache")
         return
-    DEVICE_CACHE = f"/sdcard/TheVoid/userdata/PublicDocuments/My Games/{args.title}/Cache"
+    DEVICE_CACHE = f"/sdcard/TheVoid/userdata{'-tension' if args.title == 'Tension' else ''}/PublicDocuments/My Games/{args.title}/Cache"
     files = sorted(p for p in PC_CACHE.iterdir() if p.is_file())
     if not files:
         raise SystemExit(f"no cache files in {PC_CACHE}")

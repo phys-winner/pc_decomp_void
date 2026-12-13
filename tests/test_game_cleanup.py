@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-JAVA = Path(os.environ.get("JAVA_HOME", "")) / "bin"
+JAVA = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1")) / "bin"
 OUT = ROOT / "build/cleanup-test"
 OUT.mkdir(parents=True, exist_ok=True)
 sources = [ROOT / "android/app/src/org/thevoid/port" / name

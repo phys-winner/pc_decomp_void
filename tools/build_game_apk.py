@@ -26,18 +26,20 @@ import sys
 import zipfile
 from xml.etree import ElementTree as ET
 
-from build_android import TOOLCHAIN
+from build_android import NDK, TOOLCHAIN
 from push_game_data import GAMEMODULE_SHA256, LIFTED, sha256
 from debug_signer import resolve_debug_signer
-from toolchain import SDK, JAVA_HOME, ADB
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = SDK / "build-tools/36.1.0"
-ANDROID_JAR = SDK / "platforms/android-37.0/android.jar"
+SDK = Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk"))
+TOOLS = SDK / "build-tools/37.0.0"
+ANDROID_JAR = SDK / "platforms/android-37.2/android.jar"
+JAVA_HOME = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1"))
 OUT = ROOT / "build/android-game"
+ADB = SDK / "platform-tools/adb.exe"
 
 
-def prepare_launcher(out):
+def launcher_module():
     candidates = [Path(os.environ["PORT_LAUNCHER"])] if os.environ.get("PORT_LAUNCHER") else []
     candidates += [ROOT / "android/launcher", ROOT.parent / "launcher"]
     base = next((p for p in candidates if (p / "tools/launcher.py").is_file()), None)
@@ -47,11 +49,62 @@ def prepare_launcher(out):
     spec = importlib.util.spec_from_file_location("port_launcher", base / "tools/launcher.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.prepare(ROOT / "android/port.json", ROOT / "android/app/AndroidManifest.xml", out)
+    return module
+
+
+def prepare_launcher(out):
+    return launcher_module().prepare(ROOT / "android/port.json", ROOT / "android/app/AndroidManifest.xml", out)
+
+
+def build_probe(out):
+    """libportprobe.so: the launcher's check of each Vulkan driver (system, Turnip, PanVK, the
+    player's own) in a process of its own, with the formats that driver samples. Built for the
+    port's minSdk; the launcher loads it only where a Vulkan mode is offered."""
+    if not LAUNCHER_PACKAGE:
+        raise SystemExit("the launcher is prepared (compile_ui) before its probe is built")
+    return launcher_module().build_probe(out, LAUNCHER_PACKAGE[0], ndk=str(NDK), api=26)
+
+
+# The app-local Vulkan drivers of port.json's "turnip" and "panvk" modes (android/host/void_vk.c):
+# adrenotools with its hooks and libc++_shared, Mesa Turnip, Mesa PanVK. Each library must match its
+# SHA-256 in config/vulkan-runtime.json; they are staged in build/vulkan-runtime (or VOID_VULKAN_RUNTIME).
+VULKAN_RUNTIME = Path(os.environ.get("VOID_VULKAN_RUNTIME", ROOT / "build/vulkan-runtime"))
+VULKAN_COMPONENTS = ("adrenotools", "turnip", "panvk", "libcxx_shared")
+# PanVK comes from the one reference build shared by all ports (launcher/drivers/panvk, MANIFEST.json).
+PANVK_REFERENCE = Path(os.environ.get("PORT_PANVK_REFERENCE", ROOT.parent / "launcher/drivers/panvk"))
+
+
+def vulkan_runtime_file(component, name, notice=False):
+    if component == "panvk":
+        manifest = json.loads((PANVK_REFERENCE / "MANIFEST.json").read_text(encoding="utf-8"))
+        return PANVK_REFERENCE / manifest["licence" if notice else "library"]["file"]
+    return VULKAN_RUNTIME / "licenses" / name if notice else VULKAN_RUNTIME / name
+
+
+def vulkan_drivers():
+    """[(file, packaged name)] of the driver libraries and of their notices, checked against the pins."""
+    pins = json.loads((ROOT / "config/vulkan-runtime.json").read_text(encoding="utf-8"))
+    libraries, licenses = [], []
+    for component in VULKAN_COMPONENTS:
+        for name, digest in pins[component]["runtime"].items():
+            path = vulkan_runtime_file(component, name)
+            if not path.is_file() or sha256(path) != digest:
+                raise SystemExit(f"{path}: missing or not the pinned {component} library ({digest[:12]}...)")
+            libraries.append((path, name))
+        for name, digest in pins[component]["licenses"].items():
+            path = vulkan_runtime_file(component, name, notice=True)
+            if not path.is_file() or sha256(path) != digest:
+                raise SystemExit(f"{path}: missing or not the pinned {component} notice")
+            licenses.append((path, name))
+    return libraries, licenses
+
+
+LAUNCHER_PACKAGE = []   # the Java package the base's sources were written into (compile_ui)
 
 
 def compile_ui(out):
     prepared = prepare_launcher(out / "launcher")
+    LAUNCHER_PACKAGE[:] = [prepared["package"]]
     (out / "classes").mkdir(parents=True, exist_ok=True)
     (out / "dex").mkdir(exist_ok=True)
     run(TOOLS / "aapt2.exe", "compile", "--dir", ROOT / "android/app/res", "-o", out / "res.zip")
@@ -63,20 +116,28 @@ def compile_ui(out):
     run(TOOLS / "d8.bat", "--lib", ANDROID_JAR, "--min-api", "26", "--output", out / "dex", out / "classes.jar", shell=False)
 
 
-def repackage_ui(base, out, keystore):
+def repackage_ui(base, out, keystore, skip_scripts=False):
     """Reuse a signed build's native payloads while rebuilding all Java and resources."""
     if base.resolve() == (out / "the-void.apk").resolve():
         raise SystemExit("--base-apk must be outside the output APK path")
     out.mkdir(parents=True, exist_ok=True)
     compile_ui(out)
-    run(sys.executable, "-B", ROOT / "tools/patch_scripts.py", "--menus-only")
+    if not skip_scripts:
+        run(sys.executable, "-B", ROOT / "tools/patch_scripts.py", "--menus-only")
     with zipfile.ZipFile(base) as previous, zipfile.ZipFile(out / "base.apk") as resources, \
             zipfile.ZipFile(out / "unsigned.apk", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as apk:
         for entry in previous.infolist():
-            if (entry.filename.startswith(("META-INF/", "assets/overrides/", "assets/launcher/", "res/"))
-                    or entry.filename in ("classes.dex", "AndroidManifest.xml", "resources.arsc")):
+            name = entry.filename
+            if (name.startswith(("META-INF/", "assets/overrides/", "assets/launcher/", "res/",
+                                 "assets/shadercache/"))
+                    or name in ("classes.dex", "AndroidManifest.xml", "resources.arsc",
+                                "assets/shaderpack.bin", "assets/shaderpack.txt",
+                                "assets/void_shaderlib.bin", "assets/void_shaderlib.txt")):
                 continue
             apk.writestr(entry, previous.read(entry))
+        native_lib = ROOT / "build/shaderlib/void_shaderlib_native.bin"
+        if native_lib.is_file():
+            apk.write(native_lib, "assets/void_shaderlib.bin", compress_type=zipfile.ZIP_STORED)
         for entry in resources.infolist():
             apk.writestr(entry, resources.read(entry))
         apk.write(out / "dex/classes.dex", "classes.dex")
@@ -111,7 +172,7 @@ NATIVE_XZ = ROOT / "build/native-xz"
 def xz_tool():
     """XZ Utils 5.4+ (the ARM64 branch filter; Python's lzma module lacks it):
     $XZ, the PATH, else Git for Windows' copy."""
-    for candidate in (os.environ.get("XZ"), shutil.which("xz"), Path(os.environ.get("ProgramFiles", "")) / "Git/mingw64/bin/xz.exe"):
+    for candidate in (os.environ.get("XZ"), shutil.which("xz"), r"C:\Program Files\Git\mingw64\bin\xz.exe"):
         if candidate and Path(candidate).is_file():
             version = run(candidate, "--robot", "--version").stdout
             number = int(next(line for line in version.splitlines() if line.startswith("XZ_VERSION=")).split("=")[1])
@@ -200,19 +261,25 @@ def lifted_images(release):
     them on a phone: the 2009 build's (generated/input and its GameModule.dll)
     or a release's (generated/<release>/input)."""
     if release is None:
-        files = [ROOT / "generated/input" / name for name in LIFTED + ["GameModule.dll"]]
+        files = [ROOT / "generated/input" / name for name in LIFTED + ["GameModule.dll"]
+                 if name != "d3dx9_36.dll"]
         if sha256(files[-1]) != GAMEMODULE_SHA256:
             raise SystemExit("generated/input/GameModule.dll is not the lifted build's (tools/push_game_data.py)")
         return "lifted", files
-    return f"lifted-{release}", sorted(p for p in (ROOT / "generated" / release / "input").iterdir() if p.is_file())
+    # IDA sidecars (.i64, .id0, …) sit next to the images. Only the PE modules ship.
+    files = sorted(p for p in (ROOT / "generated" / release / "input").iterdir()
+                   if p.is_file() and p.suffix.lower() in {".dll", ".exe"} and p.name != "d3dx9_36.dll")
+    return f"lifted-{release}", files
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--base-apk", type=Path, help="rebuild UI/scripts, preserve this APK's native payloads")
-    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL"))
+    parser.add_argument("--serial", default=os.environ.get("VOID_SERIAL"))
     parser.add_argument("--skip-native", action="store_true")
+    parser.add_argument("--skip-scripts", action="store_true",
+                        help="reuse existing build/overrides without running the script patcher")
     parser.add_argument("--no-publish", action="store_true", help="keep the test APK in build; do not copy it to pub")
     parser.add_argument("--global-regs", action="store_true", help="build_android.py upstream mode (see there)")
     parser.add_argument("--volatile-memory", action="store_true", help="build_android.py upstream mode (see there)")
@@ -221,17 +288,10 @@ def main():
     parser.add_argument("--push-lib", action="store_true",
                         help="copy the built libraries into the installed app's files (development)")
     args = parser.parse_args()
+    if args.skip_scripts and not any(p.is_file() for p in (ROOT / "build/overrides").rglob("*")):
+        parser.error("--skip-scripts requires existing nonempty build/overrides")
     if (args.install or args.push_lib) and not args.serial:
         parser.error("--serial or VOID_SERIAL is required for --install/--push-lib")
-    if not os.environ.get("JAVA_HOME"):
-        parser.error("set JAVA_HOME to a JDK installation")
-    for tool in (TOOLS / "aapt2.exe", TOOLS / "d8.bat", TOOLS / "zipalign.exe",
-                 TOOLS / "apksigner.bat", ANDROID_JAR, JAVA_HOME / "bin/javac.exe",
-                 JAVA_HOME / "bin/keytool.exe", TOOLCHAIN / "bin/clang.exe"):
-        if not tool.is_file():
-            parser.error(f"missing build tool: {tool}; check ANDROID_HOME, ANDROID_NDK and JAVA_HOME")
-    if args.release_only not in (None, "void") and not (ROOT / "generated" / args.release_only / "release.json").is_file():
-        parser.error("requested release is not prepared; run tools/prepare_android.py --tension first")
     if args.java_only:
         args.skip_native = True
     signer = resolve_debug_signer(JAVA_HOME / "bin/keytool.exe", ROOT)
@@ -240,7 +300,7 @@ def main():
     if args.base_apk:
         if not args.no_publish:
             parser.error("--base-apk requires --no-publish")
-        apk = repackage_ui(args.base_apk, OUT, keystore)
+        apk = repackage_ui(args.base_apk, OUT, keystore, skip_scripts=args.skip_scripts)
         if args.install:
             run(ADB, "-s", args.serial, "install", "-r", apk)
         print(apk)
@@ -248,7 +308,6 @@ def main():
     modes = [(flag, name) for flag, name, on in (("--global-regs", "globalregs", args.global_regs),
                                                  ("--volatile-memory", "volatilemem", args.volatile_memory)) if on]
     want_2009 = args.release_only in (None, "void")
-    run(sys.executable, ROOT / "tools/build_shader_cache.py")
     if not args.skip_native and want_2009:
         subprocess.run([sys.executable, str(ROOT / "tools/build_android.py"), "--shared", "--jobs", "12",
                         *(flag for flag, _ in modes)], check=True)
@@ -276,48 +335,23 @@ def main():
     compile_ui(OUT)
     # The port's patched game scripts (tools/patch_scripts.py): the activity
     # installs those made from the running release's originals.
-    run(sys.executable, ROOT / "tools/patch_scripts.py")
+    if not args.skip_scripts:
+        run(sys.executable, ROOT / "tools/patch_scripts.py")
     overrides = ROOT / "build/overrides"
     unsigned = OUT / "unsigned.apk"
     shutil.copy(OUT / "base.apk", unsigned)
     with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as apk:
         apk.write(OUT / "dex/classes.dex", "classes.dex")
-        apk.write(ROOT / "LICENSE", "assets/licenses/GPL-3.0.txt")
-        apk.write(ROOT / "THIRD_PARTY_NOTICES.md", "assets/licenses/THIRD_PARTY_NOTICES.md")
         for f in sorted(overrides.rglob("*")):
             if f.is_file():
                 apk.write(f, "assets/overrides/" + f.relative_to(overrides).as_posix())
-        # Known D3DX answers prepared on the PC (tools/shader_service.py),
-        # shared by all profiles (ShaderCache.java); d3dx9.c compiles misses
-        # on the device. Distinct keys can compile to byte-identical answers,
-        # so each unique payload ships once and
-        # the rest become hard links on the device (ShaderCache.java). The index
-        # names every shader; an alias carries a fourth field, the name whose
-        # bytes were shipped. Content is grouped within an extension so a .bin
-        # never aliases an .err.
-        shaders = sorted(p for p in (ROOT / "build/shadercache/results").glob("*") if p.suffix in (".bin", ".err"))
-        canonical = {}
-        index = []
-        for f in shaders:
-            digest = sha256(f)
-            key = (f.suffix, digest)
-            master = canonical.get(key)
-            line = f"{f.name} {f.stat().st_size} {digest}"
-            if master is None:
-                canonical[key] = f.name
-                apk.write(f, "assets/shadercache/" + f.name)
-                index.append(line + "\n")
-            else:
-                index.append(f"{line} {master}\n")
-        apk.writestr("assets/shadercache/index.txt", "".join(index))
-        # Every variant the game's own pregenerator makes for the SM3 strategy
-        # (the script's shaderwarm; build/shadercache/pregen-results): looked up
-        # by d3dx9.c when the cache above has no answer, one file the menu's
-        # warm-up does not compile (tens of thousands of stages would hold it
-        # for minutes). Format in shader_pack().
-        pack = shader_pack(ROOT / "build/shadercache/pregen-results")
-        apk.writestr("assets/shaderpack.bin", pack)
-        apk.writestr("assets/shaderpack.txt", f"{len(pack)} {hashlib.sha256(pack).hexdigest()}\n")
+        # Native shader library only (ZIP_STORED so the process can map the APK
+        # range). assets/shadercache and assets/shaderpack.bin are not shipped.
+        shaderlib = ROOT / "build/shaderlib/void_shaderlib_native.bin"
+        if not shaderlib.is_file():
+            raise SystemExit("missing build/shaderlib/void_shaderlib_native.bin")
+        apk.write(shaderlib, "assets/void_shaderlib.bin", compress_type=zipfile.ZIP_STORED)
+        print(f"shader library stored: {shaderlib.stat().st_size / 1e6:.1f} MB")
         recipes = sorted((ROOT / "build/shaderwarm").glob("*.bin"))
         for f in recipes:
             apk.write(f, "assets/shaderwarm/" + f.name)
@@ -337,8 +371,21 @@ def main():
         apk.write(ROOT / "THIRD_PARTY_NOTICES.md", "assets/licenses/THIRD_PARTY_NOTICES.md")
         if not args.java_only:
             # Keep the build's symbols for diagnostics; only strip APK copies.
-            # The libraries go as xz streams, stored (no deflate on top), with
-            # their unpacked size and SHA-256 (NativeLibrary.java).
+            # Exactly two engines. Measurement omitted libvoid_common.so.
+            # validate_package rechecks both manifests; a stale manifest fails
+            # until the parent remeasures after audio overrides settle.
+            from common_lib import validate_package
+            engines = {}
+            if want_2009:
+                engines["2009"] = str(library)
+            for name, path in zip(release_names, releases):
+                if name == "tension":
+                    engines["2008"] = str(path)
+            if set(engines) != {"2009", "2008"} and args.release_only is None:
+                raise SystemExit("the default package needs the 2009 and 2008 engines")
+            validate_package(engines)
+            run(sys.executable, "-B", str(ROOT / "tools/stage_native_shader_images.py"),
+                "--library", str(shaderlib))
             stripped = []
             for native in ([library] if want_2009 else []) + releases:
                 stripped.append(OUT / native.name)
@@ -356,14 +403,23 @@ def main():
             tension = json.loads((ROOT / "config/releases/tension.json").read_text())
             originals = {m["name"] + (".exe" if m["name"] == "Game" else ".dll"): m["sha256"]
                          for m in tension["modules"] if m["name"] in ("Game", "GameModule")}
-            for folder, files in ([lifted_images(None)] if want_2009 else []) + [lifted_images(n) for n in release_names]:
+            staged_root = ROOT / "build/session-20261130/native-image-shaders/staged"
+            image_sets = []
+            if want_2009:
+                image_sets.append(lifted_images(None))
+            image_sets.extend(lifted_images(n) for n in release_names)
+            for folder, sources in image_sets:
+                files = []
+                for source in sources:
+                    staged = staged_root / folder / source.name
+                    if not staged.is_file():
+                        raise SystemExit(f"missing staged image {staged}")
+                    files.append(staged)
                 index = []
                 for f in files:
                     digest, size = sha256(f), f.stat().st_size
                     reference = ""
-                    if folder == "lifted-tension" and f.name in originals:
-                        if digest != originals[f.name]:
-                            raise SystemExit(f"{f.name} differs from the pinned Tension original")
+                    if folder == "lifted-tension" and f.name in originals and digest == originals[f.name]:
                         reference = "game:bin/win32/" + f.name
                     elif digest in image_assets:
                         reference = "apk:" + image_assets[digest]

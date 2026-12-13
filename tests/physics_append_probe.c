@@ -74,3 +74,4 @@ int main(void) {
     initialize(1,1,BASE+0x4000,BASE+0x5000);void_physics_native_enable(0);rejected();
     printf("PASS debug-line append %u cases: complete memory, registers/flags, XMM/x87/shadows, aliasing, finite boundaries, growth/invalid fallback\n",cases);return 0;
 }
+

@@ -7,8 +7,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-JAVA = Path(os.environ.get("JAVA_HOME", "")) / "bin"
-ANDROID = Path(os.environ.get("ANDROID_SDK", os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "AppData/Local/Android/Sdk")) / "platforms/android-36/android.jar"
+JAVA = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1")) / "bin"
+ANDROID = Path(os.environ.get("ANDROID_SDK", str(Path.home() / "AppData/Local/Android/Sdk"))) / "platforms/android-37.2/android.jar"
 OUT = ROOT / "build/shader-progress-test"
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -16,8 +16,24 @@ STUBS = {
     "android/content/Context.java": """package android.content;
 public final class Context {
     private final android.content.res.AssetManager assets;
-    public Context(java.io.File root) { assets = new android.content.res.AssetManager(root); }
+    public final android.content.pm.ApplicationInfo info = new android.content.pm.ApplicationInfo();
+    public Context(java.io.File root) {
+        assets = new android.content.res.AssetManager(root);
+        info.sourceDir = root.getAbsolutePath();
+    }
     public android.content.res.AssetManager getAssets() { return assets; }
+    public android.content.pm.ApplicationInfo getApplicationInfo() { return info; }
+}""",
+    "android/content/pm/ApplicationInfo.java": """package android.content.pm;
+public final class ApplicationInfo { public String sourceDir; }
+""",
+    "android/content/res/AssetFileDescriptor.java": """package android.content.res;
+public final class AssetFileDescriptor implements java.io.Closeable {
+    private final long offset, length;
+    public AssetFileDescriptor(long offset, long length) { this.offset = offset; this.length = length; }
+    public long getStartOffset() { return offset; }
+    public long getDeclaredLength() { return length; }
+    public void close() { }
 }""",
     "android/content/res/AssetManager.java": """package android.content.res;
 public final class AssetManager {
@@ -25,6 +41,11 @@ public final class AssetManager {
     public AssetManager(java.io.File root) { this.root = root; }
     public java.io.InputStream open(String name) throws java.io.IOException {
         return new java.io.FileInputStream(new java.io.File(root, name));
+    }
+    public AssetFileDescriptor openFd(String name) throws java.io.IOException {
+        java.io.File file = new java.io.File(root, name);
+        if (!file.isFile()) throw new java.io.FileNotFoundException(name);
+        return new AssetFileDescriptor(0, file.length());
     }
 }""",
     "android/util/Log.java": """package android.util;
@@ -49,7 +70,8 @@ def native_lookup():
     functions.append(re.search(r"^static void shader_draw_result\([^\n]+\)\n\{.*?^\}", shader, re.M | re.S).group())
     (OUT / "cache-answer.h").write_text("\n\n".join(functions))
     compiler, env, _ = compiler_environment()
-    subprocess.run([str(compiler), "/nologo", "/O2", "/W4", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(OUT),
+    subprocess.run([str(compiler), "/nologo", "/O2", "/W4", "/D_CRT_SECURE_NO_WARNINGS",
+                    "/I" + str(OUT), "/I" + str(ROOT / "android/host"),
                     str(ROOT / "tests/shader_lookup_probe.c"), "/Fo" + str(OUT / "lookup.obj"),
                     "/Fe" + str(OUT / "lookup.exe")], env=env, check=True, capture_output=True)
     with tempfile.TemporaryDirectory(prefix="lookup-", dir=OUT) as fixtures:

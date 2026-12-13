@@ -1,25 +1,129 @@
-# Changelog
+# Изменения
+
+## 0.6-dev — 2026-12-13
+
+- Исправлены преобразование арифметических инструкций x86, флаги переноса,
+  состояние стека x87 и отдельные операции MMX; добавлены проверки по CPU.
+- Для The Void и Tension добавлена готовая библиотека шейдеров; компилятор HLSL
+  больше не упаковывается. Исправлены отрисовка первой сцены, шейдеры деревьев,
+  декодирование вершин анимированных персонажей и повреждённый кэш меню.
+- Восстановлены запуск нативного звука AAudio и его восстановление после
+  возврата из фона; исправлены границы вызовов звукового движка.
+- Игры и профили разделены на `game`, `game-tension`, `userdata` и
+  `userdata-tension`; прежние установки переносятся с сохранением данных.
+- Добавлена карточка «Место на диске»: удаление парных звуков 22 кГц и
+  устаревших кэшей шейдеров. Установки без звуков 22 кГц используют 44,1 кГц.
+- Исправлено чтение корневых файлов перевода Tension и обновлённых файлов
+  в общей памяти Android. Обе игры предлагают OpenGL ES.
+
+Версия **0.6-dev**, `versionCode=9`, ARM64, Android 8.0 / API 26 и новее;
+требуется **4 ГБ ОЗУ или больше**. Подпись APK сохранена для обновления поверх 0.5.
+Полное прохождение, сохранение/загрузка, слуховая проверка и приёмка анимации
+на устройстве остаются открыты. Неперенесённые пункты Tension 23/24 описаны
+в `TECHDEBT-2008.md`. Подробности и границы прежних проверок приведены ниже.
+
+## Не выпущено — локальная сборка r6, 2026-12-02
+
+- Новая структура папок, как в «Героях V»: в `/sdcard/TheVoid` лежат `game`, `game-tension`, `userdata` и
+  `userdata-tension`. Игры и сохранения прежних сборок лаунчер переносит сам; переустановка игры не трогает сохранения.
+- Лаунчер различает архивы The Void и Tension по содержимому: вторая редакция больше не заменяет первую.
+- Оба издания: с данными без звуков 22 кГц (новые архивы v2 или перевод без них) игра всегда берёт звуки 44 кГц,
+  в настройках показано высокое качество, а «Низкое» из старых настроек не действует.
+- Tension (2008): восстановление повреждённой записи кэша шейдеров меню.
+- Оба издания: файл, отображённый в память, после дописывания игрой больше не читается нулями на хвостовой
+  странице (FUSE в общем хранилище Android не обновлял её); причина жёлтых прямоугольников в настройках.
+- Vulkan больше не предлагается; сохранённый выбор Vulkan переключается на OpenGL ES.
+- The Void (2009): в настройках вместо надписей больше не рисуются жёлтые прямоугольники
+  (повреждённая запись кэша шейдеров меню пересоздаётся; неверный байт-код шейдера отклоняется, как в Direct3D 9).
+
+Номер версии не увеличен: **0.5-dev**, `versionCode=8`, Android 8.0 / API 26 и новее.
+Игре требуется много оперативной памяти: **4 ГБ ОЗУ или больше**.
+Локальный файл `build/android-game/the-void.apk` (354725126 байт, SHA-256
+`4879cd4780e2b5f548d0794b7ab3a54e79b543e916f7708dcbda1be3e777f876`) подписан
+тем же сертификатом, что и опубликованный 0.5, и в `pub/` не копировался.
+Обе библиотеки пересобраны; проверки APK, шейдеров, Java и звуковые тесты пройдены.
+Опубликованный `pub/the-void-0.5-dev-3a3a0347.apk` (182787687 байт) не менялся.
+
+- В обеих играх восстановлен запуск нативного звука AAudio при первом Play и
+  возврате из Home. Опрос восстанавливает отключённый вывод; исправлены регистры
+  регистрации потока Sound.dll. Декодер и микшер движка сохранены, COM DirectSound
+  не реализуется. На планшете 2009 возобновляет callback и ненулевой PCM в том же
+  процессе. Слуховая проверка не проводилась.
+- Исправлена потеря входных семантик при запросе D3DX к готовому токену VSTK:
+  построитель прохода сохраняет нужные интерполяторы. Первая сцена, ранее чёрная,
+  отрисовывается; общий путь проверен для обоих изданий.
+- В готовую библиотеку добавлены пропущенные предварительные и финальные SM3,
+  а также резервные SM2-варианты Sprout (деревья) обеих игр. На проверенных
+  маршрутах r5 нет прежних пропусков, включая сад 2009. Это не полное прохождение.
+- GLES декодирует D3DCOLOR по фактическому описанию вершин, включая веса костей.
+  Исправлена причина вытянутых полигонов Сестры во вступлении Tension; общий код
+  применяется и к 2009. Проверка на настоящем GLES с игровыми шейдерами пройдена
+  на ПК. Исправленный крупный план анимированного персонажа на устройстве ещё
+  не принят владельцем; r6 Tension на устройстве не проверялась.
+- Карточка «Место на диске»: план, отмена и удаление парных звуков 22 кГц
+  проверены на планшете с Tension. Хеши оставленных банков и файлов перевода
+  сохранены. Файлов только в 22 кГц в этом наборе не было; этот случай покрыт
+  тестами на ПК. Маркер установки принудительно выбирает 44,1 кГц, даже при
+  старой настройке 22; вывод AAudio остаётся 48 кГц. Сохранения и настройки
+  очистка не удаляет; прерванный обмен банков дочитывается до открытия архивов.
+- Та же карточка удаляет устаревшие SM2-кэши в `Void/Cache`, сохраняя SM3,
+  `vs*.db`, `ps*.db` и `custom.*`. Старые `shaderpack`/`shadercache` приложения
+  удаляются только при маркере `shader-assets-retired`.
+- Русский перевод Tension в корневых `Properties`, `Sounds`, `Textures` читается,
+  только если такого каталога в `data` нет целиком; смешивания нет. Файлы профиля
+  важнее. Патчи считают хеш того свободного источника, который будет прочитан.
+- `assets/void_shaderlib.bin`: готовые GLSL ES/SPIR-V, 185262464 байт, SHA-256
+  `c1e156fd4302a9c98a5657fc45b2a2bf4d411ac13f143f7dde829e6cfd153e4c`.
+  `libvoid_common.so` и поднятый компилятор не упаковываются. Игрокам доступен
+  только GLES; Vulkan в `android/port.json` не предлагается.
+
+Проверки 2 декабря выполнены на the test e-ink tablet (Onyx Boox Galileo 3:
+Android 11, Adreno 610, 2.69 GB RAM). Контрольная первая сцена 2009 r6 — в среднем
+22,1 FPS против 22,3 в r5; пропусков шейдеров нет, штатный выход работает.
+Системный Vulkan r6 показал ту же стартовую сцену при 9,8 FPS и штатно вышел.
+Зависание более раннего исследовательского маршрута на повторе не воспроизвелось;
+причина не установлена. Tension r5 дошла до управления при 12,4–15,1 FPS без
+пропусков шейдеров, но была убита системой при Home около 1,26 ГБ PSS.
+Игре требуется 4 ГБ ОЗУ или больше: на устройствах с ОЗУ до 3 ГБ включительно
+сохранение Tension в фоне не гарантировано,
+даже с низким качеством текстур. В этом прогоне Tension использовала исходные DXT,
+а 2009 — ETC2. Полное прохождение, save/load и текущий маршрут экрана тела/палитры
+2009 остаются открыты. Ненулевой PCM не доказывает слышимый звук; счётчик underruns
+накопительный, рост около переходов lifecycle не равен числу слышимых сбоев.
 
 ## 0.5-dev — 2026-11-12
 
-- Added the shared launcher with separate The Void/Tension cards, folders,
-  Play/Return state and animated game-specific palettes.
-- Added independent opening-video switches and migration of existing paths,
-  FPS limits and intro choices; profiles cannot migrate between game generations.
-- Added Tension's three in-game port-settings pages, four-language port text
-  and Unicode label fonts without changing the distribution's original dialogue.
-- Fitted menus and hit regions to narrow screens; wrapped long captions and
-  anchored page arrows to the viewport edges.
-- Fixed black developer-command text on black backgrounds by applying one
-  explicit dark Material theme to all command dialogs, lists and manual input.
-- Improved preparation progress, texture status, speed/ETA and copyable diagnostics.
-- Applied the large-address-space choice to both runtimes with matching PE flags
-  and Win32 memory reports. Fixed zeroing of reused 16 KiB host subpages and
-  reservation rollback; retained overflow and inaccessible-range checks.
-- Protected extracted native libraries before loading for modern Android targets.
-- Kept versionCode 8 and the existing APK signing certificate. Package checks,
-  focused regressions and selected-device dialog tests passed. No full campaign
-  or comprehensive save/load acceptance is claimed; Tension transfers 23/24 remain open.
+- В параметрах лаунчера обеих игр добавлен переключатель пропуска вступительных
+  роликов. Выбор сохраняется отдельно для The Void и Tension; прежнее значение
+  переносится из профиля игры или старых настроек лаунчера.
+- В The Void и Tension меню вписывается в экраны с соотношением сторон уже
+  16:9 вместе с областями нажатия. Дополнительные настройки больше не
+  обрезаются по краям; длинные подписи переключателей переносятся на строки.
+- Окна команд разработчика обеих игр используют единую тёмную тему.
+  Исправлен чёрный текст на чёрном фоне в списках, выборе параметров и поле
+  ввода, в том числе при ночном режиме Android.
+
+- The Void и Tension подключены к общей базе лаунчера: обе установленные игры
+  имеют свои карточки, папки и отдельное состояние «Вернуться в игру».
+  Чёрно-золотая кнопка The Void и бордово-фиолетовая кнопка Tension сохраняют
+  свечение, блик и частицы общей базы.
+- В Tension добавлены три страницы дополнительных настроек в меню игры.
+  Язык лаунчера применяется к строкам порта при следующем запуске обеих игр;
+  исходные тексты дистрибутива сохраняют свой язык. Unicode-шрифты страниц
+  поддерживают кириллицу, польские и немецкие буквы.
+- Перенос старого профиля ограничен одной версией игры: запуск Tension
+  больше не может перенести в её папку профиль The Void. Сохранённые пути
+  и ограничение FPS переносятся в общий лаунчер.
+- Улучшены отображение состояния текстур, счётчики файлов, скорость и оценка
+  оставшегося времени подготовки; диагностику можно скопировать из лаунчера.
+- Настройка расширенного адресного пространства применяется к обеим игровым
+  библиотекам: доступно около 2 или 4 ГиБ с согласованными флагами PE и
+  сведениями Win32 о памяти. Исправлены обнуление повторно используемых страниц
+  на системах с размером страницы 16 КиБ и освобождение резервов при ошибке
+  выделения памяти; сохранены проверки переполнений и недоступных диапазонов.
+- Распакованные игровые библиотеки защищаются от записи перед загрузкой,
+  как требуется современным Android при новом targetSdk.
+- `versionCode=8`; прежний ключ подписи APK сохранён.
 
 ## 0.4-dev — 2026-11-07
 
@@ -271,45 +375,42 @@
 на Озере Ире почти весь прирост дал кэш освещения (15,4 FPS без него),
 на Памяти и Остове — текстуры (31,0 и 27,1 FPS без копии).
 
+## 0.2-dev — 2026-10-26
 
-## 0.2-dev — 2026-10-27
+- Исправлено закрытие экрана тела и Памяти во время обучения: возврат цвета,
+  переход к следующему шагу и управление после урока. Уточнены подсказки на
+  четырёх языках, добавлены шесть недостающих шейдеров обучения.
+- Улучшены сенсорные переливания цвета, подписи сердец, переходы между телом
+  и журналом, листание страниц и жест тремя пальцами на карте.
+- Добавлена поддержка клавиатуры, мыши и геймпадов с переключением между
+  аппаратным и сенсорным управлением и локализованной справкой.
+- Исправлены ошибки OpenGL на Mali, швы масштабируемого интерфейса и сброс
+  констант шейдеров. Согласованы шейдеры SM3 с режимами HDR, света и теней.
+- Оптимизированы отдельные участки рендеринга, распаковка данных и загрузка
+  локаций; исправлены обработка звука и распределение звуковых потоков.
+- Обновлены команды разработчика и проверенные маршруты локаций для The Void
+  2009 и Tension 2008; неработающие входы исключены из меню.
+- Сохранения, настройки и кэши размещаются рядом с выбранной копией игры;
+  улучшены распаковка архивов и перенос прежнего профиля.
+- Обе игровые библиотеки упакованы в xz и распаковываются при первом запуске.
+  Улучшено сжатие: независимые блоки по 128 МиБ, увеличенный словарь и контекст
+  литералов LZMA с выравниванием по 4 байтам. Сжатые библиотеки занимают 138,3 МБ
+  вместо 147,1 МБ (меньше на 6,0%); полный APK — 163,0 МБ вместо 171,8 МБ.
+  Сохранён прежний ключ APK для совместимого обновления; версия — `0.2-dev`,
+  код — `3`.
 
-Development release of the native Android ARM64 port of **The Void (2009)** and **Tension (2008)**. Bring your own original game files.
+Замеры загрузки на Snapdragon 8s Gen 3, по три запуска каждой сборки с прогретыми
+файловым и шейдерным кэшами:
 
-## Changes
-
-- Fixed the Body/Memory tutorial exit that could leave progression waiting after the screen closed. The original color refunds, inventory restoration and tutorial conditions are preserved. Updated the instructions in four languages and bundled six missing tutorial shaders.
-- Improved color transfers, heart labels, Body-to-journal transitions, page navigation and the three-finger map gesture.
-- Corrected shader state handling and SM3/HDR quality selection, audio listener parameters, voice/ambience routing and audio-worker scheduling. Added native fast paths for selected rendering and data-decompression operations.
-- Updated developer location routes for both game versions, corrected legacy conversation/battle entry commands and removed routes with verified missing original dependencies.
-- Improved native-library compression using independent 128 MiB XZ blocks and tuned LZMA literals. Compared with the first 0.2-dev package, the compressed libraries decreased from **147.1 MB to 138.3 MB (6.0%)** and the APK from **171.8 MB to 163.0 MB (5.1%)**. The unpacked library bytes are unchanged by repacking.
-- Both APK builders now require an existing protected project signing key and stop if it is missing or unusable.
-
-## Measured performance
-
-Paired tests on a Snapdragon 8s Gen 3, with three loads per build and warm filesystem/shader caches:
-
-| Location and route | Median loading time | CPU time during loading |
+| Локация и маршрут | Медиана загрузки | CPU-время загрузки |
 | --- | --- | --- |
-| Map to Ire's Lake (`Girl/ire.xml`) | 11.22 → 10.34 s (**7.8% less**) | 11.94 → 10.82 s (**9.4% less**) |
+| Озеро Ире (`Girl/ire.xml`), переход с карты | 11,22 → 10,34 с: короче на 7,8% | 11,94 → 10,82 с: меньше на 9,4% |
 
-A sustained FPS increase was not established in Ire (`Girl/ire.xml`), Yuna (`Girl/una.xml`) or Fog (`Park/foggyroots.xml`). The comparative CPU samples used the same 20 FPS limit and do not measure maximum FPS. The loading results are a small warm-cache sample.
+В исследованных сценах Озеро Ире (`Girl/ire.xml`), Кузница Юны
+(`Girl/una.xml`) и Туман, сад (`Park/foggyroots.xml`), устойчивый прирост FPS
+не подтверждён.
+Сравнение нагрузки CPU проводилось при одинаковом ограничении 20 FPS;
+максимальный FPS этими замерами не оценивался.
 
-## Download and update
-
-- APK: **the-void-0.2-dev-20fc240f.apk**, **162,963,047 bytes**.
-- Android version: **0.2-dev**, version code **3**.
-- Signed with the same APK key as the previous release, for compatible updates.
-- Original game resources must be supplied separately. Saves, settings and caches are stored in `userdata` next to the selected game copy.
-
-Source licensing and third-party notices are included with the release.
-
-Package validation passed: signature, ZIP integrity, 16 KB alignment, both native libraries, all **16,653 indexed asset records**, and independent-stream decoding through XZ Embedded. A corrupted-stream negative control was rejected.
-
-This is a testing build. A complete playthrough and every language/device combination have not been exhaustively tested. First-launch unpack time with the larger blocks has not been remeasured on a phone. The reported persistent audio echo was not reproduced during validation.
-
-### APK SHA-256
-
-```text
-20fc240f68b03c0c4b20734f89a68b03fd88b8581829823e4be6260b723d2bac
-```
+Версия предназначена для тестирования. Полное прохождение всех вариантов игры
+не проверено; жалоба на постоянное эхо воспроизведена не была.

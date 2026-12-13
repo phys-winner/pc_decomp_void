@@ -37,8 +37,8 @@ for index in ("research/vfs-index.json", "research/vfs-index.polish.json"):
     assert {row["operands"][0] for row in surface if row["opcode"] == 1 and row["register"] == 3} == {0, 1, 2, 255}
 print(f"{len(original_commands)} original script commands, 7 native commands and 26 selectable map locations PASS")
 
-JAVA = Path(os.environ.get("JAVA_HOME", "")) / "bin"
-ANDROID = Path(os.environ.get("ANDROID_SDK", os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "AppData/Local/Android/Sdk")) / "platforms/android-36/android.jar"
+JAVA = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1")) / "bin"
+ANDROID = Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platforms/android-37.2/android.jar"
 OUT = ROOT / "build/debug-command-test"
 OUT.mkdir(parents=True, exist_ok=True)
 from build_game_apk import prepare_launcher, ANDROID_JAR

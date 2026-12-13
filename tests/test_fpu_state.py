@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -30,15 +31,12 @@ class FpuStateTest(unittest.TestCase):
         sites = []
         for source in builder.generated_sources():
             text = source.read_bytes()
-            matches = list(STATE_NOP.finditer(text))
+            self.assertNotRegex(text, STATE_NOP)
+            matches = list(re.finditer(rb'lift32_env\([^\r\n]+?\); /\* 0x([0-9A-F]{8}): (fnsave|fsave|frstor) [^\r\n]*?\*/', text))
             if not matches:
                 continue
-            module = source.parent.name[:-len("-x86")]
-            patched = patch_fpu_state(text, builder.module_image(module))
-            self.assertNotRegex(patched, STATE_NOP)
-            self.assertEqual(patched.count(b"void_fpu_state((uint32_t)"), len(matches))
-            sites.extend(dict(source=source.relative_to(ROOT).as_posix(), address=m[2].decode(),
-                              instruction=m[1].decode()) for m in matches)
+            sites.extend(dict(source=source.relative_to(ROOT).as_posix(), address=m[1].decode(),
+                              instruction=m[2].decode()) for m in matches)
         self.assertTrue(any(s["address"] == "16259D8D" for s in sites))
         self.assertTrue(any(s["address"] == "16259D99" for s in sites))
         folder = ROOT / "build/fpu-state-test/renderer-x86"
@@ -59,7 +57,7 @@ class FpuStateTest(unittest.TestCase):
         finally:
             builder.RELEASE, builder.OUT = release, out
         (folder.parent / "sites.json").write_text(json.dumps(sites, indent=2) + "\n")
-        print(f"PASS {len(sites)} pinned 2009 Android state sites; Tension bypass unchanged")
+        print(f"PASS {len(sites)} repaired 2009 state sites; historical build-transform compatibility retained")
 
     def test_original_opcodes_and_lifter(self):
         import build_android as builder

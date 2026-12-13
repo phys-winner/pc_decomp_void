@@ -1,11 +1,14 @@
 package org.thevoid.port;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import org.thevoid.port.launcher.Launch;
 
 /** The port's settings. Where the game's options menu carries the port's
  *  pages (a patched ui/main_menu.bin), they live in the game's own Settings
@@ -50,8 +53,10 @@ final class Settings {
     int anisotropy;        /* 0 (off), 2, 4, 8, 16; 4 by default (16 cost the Adreno 618 a third of its frames) */
     int textureQuality;    /* 0 high, 1 low (the configurator's values) */
     int lightmapQuality;   /* 0 high, 1 medium, 2 low */
-    int soundRate;         /* 22 or 44 kHz */
-    int fpsLimit;          /* frames a second at most: one of the display's refresh rates; 0 its fastest */
+    int soundRate;         /* player's 22 or 44 choice; publishedSoundRate() is 44 when this install's marker is set */
+    private File install;
+    private boolean audio44k;
+    int fpsLimit;          /* selected candidate; mapped to a device limit at runtime */
     boolean reflections;   /* water mirrors drawn (off: their reflection is black) */
     boolean sensitivityDefaulted;   /* the game's MouseSensitivity was set to 1 once (in data\settings.xml) */
     boolean anisotropyDefaulted;    /* the earlier default filtering, x16, went to x4 once */
@@ -94,7 +99,36 @@ final class Settings {
         sensitivityDefaulted = prefs.getBoolean("gameSensitivityDefaulted", false);
         anisotropyDefaulted = prefs.getBoolean("anisotropyDefaulted4", false);
         touchHelpShown = prefs.getBoolean("touchHelpShown", false);
+        install = gameInstall(c);
+        audio44k = install != null && DataCleanup.highAudioOnly(install);
     }
+
+    /** Binds the installation that is about to start. GameActivity calls this with release.dir
+     *  before gameProps, loadFromGame and writeSound. Null clears the 44 kHz-only flag.
+     *  The player's saved rate is left as they set it. */
+    void bindGame(File game) {
+        install = game;
+        audio44k = game != null && DataCleanup.highAudioOnly(game);
+    }
+
+    /** The install this activity will run. A distribution extra selects that edition only. */
+    private static File gameInstall(Context c) {
+        if (!(c instanceof Activity)) return null;
+        try {
+            Intent intent = ((Activity) c).getIntent();
+            String id = intent == null ? null : intent.getStringExtra(Launch.EXTRA_DISTRIBUTION);
+            if (id != null && !id.isEmpty()) return Launch.folder(c, id, "game");
+            return Launcher.chosenGame(c, intent);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 44 when this install no longer has the lower-quality copies selected. */
+    int publishedSoundRate() { return DataCleanup.clampSoundRate(soundRate, audio44k); }
+
+    /** The touch UI hides the 22 kHz choice while this is true. */
+    boolean highAudioOnly() { return audio44k; }
 
     void save() {
         prefs.edit().putFloat("gyroSpeed", gyroSpeed)
@@ -133,6 +167,7 @@ final class Settings {
         m.put("PortLookAccel", b(lookAccel));
         m.put("PortGyroInvertV", b(invertGyroVertical));
         m.put("PortPicker", Integer.toString(colorPicker));
+        m.put("PortFPSLimit", Integer.toString(fpsLimit));
         m.put("PortFOV", Integer.toString(Math.round(fieldOfView)));
         m.put("PortVeinBrightness", Integer.toString(Math.round(veinBrightness * 100)));
         m.put("PortDebugCommands", b(debugCommands));
@@ -151,8 +186,11 @@ final class Settings {
         m.put("PortAnisotropy", Integer.toString(anisotropy));
         m.put("PortTextureQuality", Integer.toString(textureQuality));
         m.put("PortLightmapQuality", Integer.toString(lightmapQuality));
-        m.put("PortSoundRate", Integer.toString(soundRate));
+        m.put("PortSoundRate", Integer.toString(publishedSoundRate()));
+        m.put("PortSound44Only", audio44k ? "1" : "0");
         m.put("PortReflections", b(reflections));
+        /* Title-menu /go writes this, the menu script starts the world, then clears it. */
+        m.put("PortBootGo", "0");
         return m;
     }
 
@@ -181,6 +219,7 @@ final class Settings {
         lookAccel = readB(xml, "PortLookAccel", lookAccel);
         invertGyroVertical = readB(xml, "PortGyroInvertV", invertGyroVertical);
         colorPicker = readI(xml, "PortPicker", colorPicker, 0, 2);
+        fpsLimit = readI(xml, "PortFPSLimit", fpsLimit, 0, 1000);
         fieldOfView = readF(xml, "PortFOV", fieldOfView, 40f, 100f);
         veinBrightness = readF(xml, "PortVeinBrightness", veinBrightness * 100, 100, 500) / 100f;
         debugCommands = readB(xml, "PortDebugCommands", debugCommands);
@@ -198,7 +237,16 @@ final class Settings {
         anisotropy = readI(xml, "PortAnisotropy", anisotropy, 0, 16);
         textureQuality = readI(xml, "PortTextureQuality", textureQuality, 0, 1);
         lightmapQuality = readI(xml, "PortLightmapQuality", lightmapQuality, 0, 2);
-        soundRate = readI(xml, "PortSoundRate", soundRate, 22, 44) < 33 ? 22 : 44;
+        if (install != null) audio44k = DataCleanup.highAudioOnly(install);
+        int savedRate = readI(xml, "PortSoundRate", soundRate, 22, 44);
+        /* The marker forces the published rate. It must not rewrite the player's preference,
+         * which is shared by every installation. */
+        if (!audio44k) soundRate = savedRate < 33 ? 22 : 44;
+        Map<String, String> fix = new LinkedHashMap<>();
+        if (audio44k && savedRate < 33) fix.put("PortSoundRate", "44");
+        String flag = audio44k ? "1" : "0";
+        if (!flag.equals(Profile.prop(xml, "PortSound44Only"))) fix.put("PortSound44Only", flag);
+        if (!fix.isEmpty()) Profile.setProps(settingsXml, fix);
         reflections = readB(xml, "PortReflections", reflections);
     }
 
@@ -248,32 +296,64 @@ final class Settings {
     String startKey() {
         return Math.round(renderScale * 10) + "/" + Math.round(uiScale * 10) + "/" + hdr + "/"
             + anisotropy + "/" + textureQuality + "/" + lightmapQuality + "/" + soundRate
-            + "/" + Math.round(subtitleSize * 100) + "/" + Math.round(textSize * 100) + "/" + textContrast;
+            + "/" + Math.round(subtitleSize * 100) + "/" + Math.round(textSize * 100) + "/" + textContrast
+            /* the physics step follows the frame limit only from the next start (physx.c) */
+            + "/" + fpsLimit;
     }
 
-    /** The refresh rates the display offers at its present resolution, whole
-     *  hertz, fastest first: the frame limits there are to choose from. */
+    /** Limits derived from whole-Hz display modes. */
+    static int[] fpsChoices(int[] modeRates) {
+        java.util.TreeSet<Integer> rates = new java.util.TreeSet<>();
+        for (int rate : modeRates) if (rate > 0)
+            for (int divisor = 1; divisor <= 3; divisor++)
+                rates.add(Math.max(1, Math.round((float) rate / divisor)));
+        if (rates.isEmpty()) rates.add(60);
+        int[] out = new int[rates.size()];
+        int i = 0;
+        for (int rate : rates) out[i++] = rate;
+        return out;
+    }
+
+    static int selectLimit(int[] choices, int saved) {
+        int target = saved > 0 ? saved : 60;
+        int selected = choices[0];
+        for (int rate : choices) if (rate <= target) selected = rate;
+        return selected;
+    }
+
+    static int modeForLimit(int[] modeRates, int hz) {
+        int best = 0, fallback = 0;
+        for (int rate : modeRates) {
+            if (rate < hz) continue;
+            if (fallback == 0 || rate < fallback) fallback = rate;
+            if (rate % hz == 0 && (best == 0 || rate < best)) best = rate;
+        }
+        return best != 0 ? best : fallback;
+    }
+
     static int[] refreshRates(android.view.Display display) {
-        java.util.TreeSet<Integer> rates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
+        java.util.ArrayList<Integer> rates = new java.util.ArrayList<>();
         android.view.Display.Mode now = display.getMode();
         for (android.view.Display.Mode m : display.getSupportedModes())
             if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight())
                 rates.add(Math.round(m.getRefreshRate()));
-        rates.add(Math.round(now.getRefreshRate()));
-        int[] out = new int[rates.size()];
-        int i = 0;
-        for (int r : rates) out[i++] = r;
-        return out;
+        if (rates.isEmpty()) rates.add(Math.round(now.getRefreshRate()));
+        int[] raw = new int[rates.size()];
+        for (int i = 0; i < raw.length; i++) raw[i] = rates.get(i);
+        return fpsChoices(raw);
     }
 
-    /** The display's mode at the present resolution whose refresh is `hz`, or null. */
     static android.view.Display.Mode modeFor(android.view.Display display, int hz) {
-        android.view.Display.Mode now = display.getMode();
+        android.view.Display.Mode now = display.getMode(), best = null;
+        java.util.ArrayList<android.view.Display.Mode> modes = new java.util.ArrayList<>();
         for (android.view.Display.Mode m : display.getSupportedModes())
-            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight()
-                    && Math.round(m.getRefreshRate()) == hz)
-                return m;
-        return null;
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight()) modes.add(m);
+        int[] rates = new int[modes.size()];
+        for (int i = 0; i < rates.length; i++) rates[i] = Math.round(modes.get(i).getRefreshRate());
+        int rate = modeForLimit(rates, hz);
+        for (android.view.Display.Mode m : modes)
+            if (Math.round(m.getRefreshRate()) == rate && (best == null || m.getRefreshRate() < best.getRefreshRate())) best = m;
+        return best != null ? best : now;
     }
 
     /** The game's render size: the screen's height times the render scale,

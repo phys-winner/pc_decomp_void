@@ -12,6 +12,8 @@
  * after the native transform on the same input and logs the largest
  * difference (bit-identical over 13,000 blocks of the first location). */
 #include "host.h"
+#include "sound_pcm.h"
+#include "vfs_dir.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -390,4 +392,77 @@ void SOUND_MDCT_BACKWARD(void)
     if (++check_calls % 500 == 1 || worst > 1e-4 * (scale > 1 ? scale : 1))
         void_log("[sound] mdct check: %u calls (n=%d), worst |native - lifted| %.3g at peak %.3g, this call %.3g / %.3g",
                  check_calls, n, check_worst, check_worst_scale, worst, scale);
+}
+
+/* Usercall, eax = CSoundManager, plain ret. 2009 sub_14060070 returns the
+ * wstring at 0x140CBA44 + 28*flag (#22 when flag is 0, #44 otherwise).
+ * Nothing in Sound.dll calls that helper. The file open inlines the same lea
+ * (2009 0x140CBA44, Tension 0x140CBA54 at 0x1406176D). Tension's copy of the
+ * 20-byte helper is at RVA 0x140602C0 and was not catalogued, so this
+ * translation unit's sub_140602C0 is not a guest override and must not be
+ * added to native_overrides. SOUND_MANAGER_INIT writes the flag both readers
+ * use. A missing bank is not turned into samples. */
+#ifndef SOUND_RATE_SUFFIX
+#ifdef VOID_RELEASE
+#define SOUND_RATE_SUFFIX sub_140602C0
+#else
+#define SOUND_RATE_SUFFIX sub_14060070
+#endif
+#endif
+#ifndef SOUND_RATE_SUFFIX_BASE
+#ifdef VOID_RELEASE
+#define SOUND_RATE_SUFFIX_BASE 0x140CBA54u
+#else
+#define SOUND_RATE_SUFFIX_BASE 0x140CBA44u
+#endif
+#endif
+
+static int suffix_tail(const char *path, char ten, char one)
+{
+    size_t n = path ? strlen(path) : 0;
+    if (n < 7) return 0;
+    const char *e = path + n - 7;
+    char g0 = e[4], g1 = e[5], g2 = e[6];
+    if (g0 >= 'A' && g0 <= 'Z') g0 = (char)(g0 - 'A' + 'a');
+    if (g1 >= 'A' && g1 <= 'Z') g1 = (char)(g1 - 'A' + 'a');
+    if (g2 >= 'A' && g2 <= 'Z') g2 = (char)(g2 - 'A' + 'a');
+    return e[0] == '#' && e[1] == ten && e[2] == one && e[3] == '.' && g0 == 'o' && g1 == 'g' && g2 == 'g';
+}
+
+static void suffix_entry(const char *path, uint32_t offset, uint32_t size, void *ctx)
+{
+    int *have = ctx;
+    (void)offset;
+    (void)size;
+    if (suffix_tail(path, '2', '2')) have[0] = 1;
+    if (suffix_tail(path, '4', '4')) have[1] = 1;
+}
+
+void sound_pcm_scan_banks(int *has_22050, int *has_44100)
+{
+    int have[2] = {0, 0};
+    FILE *f = void_vfs_open("Sounds.vfs");
+    if (f) {
+        void_vfs_scan(f, "sounds", suffix_entry, have);
+        fclose(f);
+    }
+    if (has_22050) *has_22050 = have[0];
+    if (has_44100) *has_44100 = have[1];
+    sound_pcm_bind_banks(have[0], have[1]);
+}
+
+void SOUND_RATE_SUFFIX(void)
+{
+    uint32_t manager = g_eax;
+    uint32_t flag = manager ? MEM32(manager + 12u) : 0u;
+    int has22 = 0, has44 = 0;
+    sound_pcm_query_banks(&has22, &has44);
+    uint32_t rate = sound_pcm_select_rate(flag, has22, has44);
+    if (manager && flag == 0u && rate == 44100u && !has22 && has44) {
+        flag = 1u;
+        MEM32(manager + 12u) = 1u;
+    }
+    g_ecx = flag * 7u;
+    g_eax = SOUND_RATE_SUFFIX_BASE + 28u * flag;
+    g_esp += 4u;
 }

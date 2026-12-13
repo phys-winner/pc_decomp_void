@@ -1,15 +1,15 @@
-param([switch]$Android, [string]$Serial = $env:ANDROID_SERIAL)
+param([switch]$Android, [string]$Serial = $env:VOID_SERIAL)
 $ErrorActionPreference = 'Stop'
-if ($Android -and !$Serial) { throw 'Android probe requires -Serial SERIAL or ANDROID_SERIAL.' }
+if ($Android -and -not $Serial) { throw 'Set VOID_SERIAL or pass -Serial for the test device' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectRoot
 & tools/fetch_dependencies.ps1
 & python tools/lift_probe.py
 if ($LASTEXITCODE) { throw 'Original x86 oracle failed' }
 New-Item -ItemType Directory -Force -Path build/probe | Out-Null
-$vsRoot = & (Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe") -latest -products '*' -property installationPath
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -latest -products '*' -property installationPath
 $msvc = Get-ChildItem -LiteralPath (Join-Path $vsRoot 'VC\Tools\MSVC') -Directory | Sort-Object Name -Descending | Select-Object -First 1
-$sdkRoot = (Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10")
+$sdkRoot = 'C:\Program Files (x86)\Windows Kits\10'
 $sdkVersion = Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'Lib') -Directory | Sort-Object Name -Descending | Select-Object -First 1
 $env:INCLUDE = "$($msvc.FullName)\include;$sdkRoot\Include\$($sdkVersion.Name)\ucrt;$sdkRoot\Include\$($sdkVersion.Name)\shared;$sdkRoot\Include\$($sdkVersion.Name)\um"
 $env:LIB = "$($msvc.FullName)\lib\x86;$sdkRoot\Lib\$($sdkVersion.Name)\ucrt\x86;$sdkRoot\Lib\$($sdkVersion.Name)\um\x86"
@@ -32,6 +32,6 @@ if ($Android) {
     if ($LASTEXITCODE) { throw 'Cannot mark ARM64 probe executable' }
     & adb -s $Serial shell /data/local/tmp/the-void-static-probe
     if ($LASTEXITCODE) { throw 'ARM64 differential test failed' }
-    $proofReport.native_arm64 = 'PASS: standalone ARM64 on SERIAL; JNI embedding remains unaccepted'
+    $proofReport.native_arm64 = 'PASS: standalone ARM64 on the test phone; JNI embedding remains unaccepted'
 }
 $proofReport | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath generated/probe/report.json -Encoding utf8

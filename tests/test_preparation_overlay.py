@@ -7,7 +7,7 @@ from test_touch_controls import method
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build/preparation-overlay-test"
-JAVA = Path(os.environ.get("JAVA_HOME", "")) / "bin"
+JAVA = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1")) / "bin"
 activity = (ROOT / "android/app/src/org/thevoid/port/GameActivity.java").read_text(encoding="utf-8")
 cache = (ROOT / "android/app/src/org/thevoid/port/ShaderCache.java").read_text(encoding="utf-8")
 stubs = {
@@ -108,17 +108,24 @@ public class PreparationOverlayProbe {
     static class ShaderCache {
 """ + method(cache, "static final class NativeWork") + """
     }
+    static class FrameLayout { }
+    static class Launch {
+        void firstFrame(FrameLayout view) { assert view != null; }
+    }
     static class Controls {
+        final FrameLayout parent=new FrameLayout();
+        FrameLayout getParent(){return parent;}
         int pauses,resumes; void pause(){++pauses;} void resume(){++resumes;}
     }
     static class NativeLibrary { static long[] unpacked; static long[] progress(){return unpacked;} }
     final PreparationOverlay preparationPanel=new PreparationOverlay(new android.content.Context());
     final ShaderCache.NativeWork nativePreparation=new ShaderCache.NativeWork();
     final Controls controls=new Controls();
+    final Launch launch=new Launch();
     final Runnable preparationTick=()->{};
     int preparationPhase=3,cacheCompleted,cacheTotal;
-    boolean preparationFailed,startupReady,resumed=true,started=true;
-    long reportedMissingShader; boolean preparationBlocking=true;
+    boolean preparationFailed,startupReady,resumed=true,started=true,warmGlesShaders=true;
+    final java.util.HashSet<Long> reportedMissingShaders=new java.util.HashSet<>(); boolean preparationBlocking=true;
     android.content.res.Resources getResources(){return new android.content.res.Resources();}
     android.view.Window getWindow(){return new android.view.Window();}
     static long hud,progress,warmup,missing;
@@ -150,6 +157,9 @@ public class PreparationOverlayProbe {
         PreparationOverlayProbe p=new PreparationOverlayProbe();
         android.os.SystemClock.now=10000;hud=(100L<<32)|0x100000;warmup=0;
         p.updatePreparation();assert p.startupReady&&p.preparationPanel.getVisibility()==View.VISIBLE;
+        PreparationOverlayProbe vulkan=new PreparationOverlayProbe();
+        vulkan.warmGlesShaders=false;vulkan.updatePreparation();
+        assert vulkan.startupReady&&vulkan.preparationPanel.getVisibility()==View.GONE:"Vulkan skips the GLES warmup badge";
         warmup=(100L<<32)|25;p.updatePreparation();
         assert p.preparationPanel.description.toString().contains("25%");
         warmup=(100L<<32)|100;p.updatePreparation();
@@ -194,10 +204,11 @@ public class PreparationOverlayProbe {
         progress=0;warmup=0;
         // A shader the cache lacks is noted once; play is never stopped for it (no dialog, no pause).
         pauses=p.controls.pauses;
-        missing=44;android.os.SystemClock.now=22000;p.updatePreparation();assert p.reportedMissingShader==44;
+        missing=44;android.os.SystemClock.now=22000;p.updatePreparation();assert p.reportedMissingShaders.contains(44L);
         android.os.SystemClock.now=22600;p.updatePreparation();assert android.util.Log.warnings==1;
         missing=45;android.os.SystemClock.now=24800;p.updatePreparation();
-        assert p.reportedMissingShader==45&&android.util.Log.warnings==2&&p.controls.pauses==pauses;
+        assert p.reportedMissingShaders.contains(45L)&&android.util.Log.warnings==2&&p.controls.pauses==pauses;
+        missing=44;p.updatePreparation();assert android.util.Log.warnings==2;
         final int[] actions={0,0};
         AlertDialog dialog=p.showPreparationDialog("Ошибка подготовки","Описание","Повторить",()->++actions[0],"Назад",()->++actions[1]);
         assert dialog.shown&&!dialog.cancelable&&dialog.content.children.size()==2;

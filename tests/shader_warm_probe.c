@@ -108,6 +108,8 @@ static struct dirent *readdir(DIR *d)
 }
 static int closedir(DIR *d) { int result = _findclose(d->handle); free(d); return result; }
 static int d3d_shader_warm_bytecode(const void *bytes, uint32_t size) { assert(bytes && size >= 8); ++stage_count; return 1; }
+/* shader_warm.c calls the library token check. This probe scans recipes, not tokens. */
+int void_shader_token_ok(const void *code, uint32_t size) { (void)code; (void)size; return 0; }
 #include "stage-cache.h"
 #include "shader-warm.h"
 
@@ -150,7 +152,8 @@ int main(int argc, char **argv)
     tags = HUD_MAINMENU;
     do { d3d_shader_warm_step(); } while ((uint32_t)d3d_shader_warm_progress() < (uint32_t)(d3d_shader_warm_progress() >> 32));
     uint64_t progress = d3d_shader_warm_progress();
-    assert((progress >> 32) == 3 && (uint32_t)progress == 3 && stage_count == 2 && program_count == 2);
+    /* Packaged shadercache bytecode is not warmed. The one sibling recipe is. */
+    assert((progress >> 32) == 1 && (uint32_t)progress == 1 && stage_count == 0 && program_count == 2);
     assert(shader_count == 2 && compiled_shaders == 2 && scans == 1);
     /* The menu's recipe came from the program kept by the first link: loaded, not linked. */
     assert(binaries_loaded == 1 && atomic_load(&linked_programs) == 1 && retrievable == 1);
@@ -197,6 +200,36 @@ int main(int argc, char **argv)
     }
     assert(modern == 1 && ff == 1); scan_directory(migration, 1); assert(queued == before + 2);
     snprintf(old_path, sizeof old_path, "%s/%s", migration, old_name); assert(!access(old_path, F_OK));
+    /* Old explicit-varying recipes warm under the live normalized key,
+     * deduplicate with already-normalized files and never load the old binary. */
+    while (queue) { warm_entry *e = queue; queue = e->next; free(e->bytes); free(e); }
+    queued = 0;
+    char varying_dir[1200], legacy_name[32], normalized_name[32];
+    snprintf(varying_dir, sizeof varying_dir, "%s/varying", argv[1]); assert(!_mkdir(varying_dir));
+    const char *legacy_pixel = "#version 310 es\nprecision highp float;\nlayout(location = 0) in highp vec4 io_5_0;\nvoid main() {}\n";
+    const char *normal_pixel = "#version 310 es\nprecision highp float;\nin highp vec4 io_5_0;\nvoid main() {}\n";
+    const char *normal_vertex = "#version 300 es\nprecision highp float;\nvoid main() {}\n";
+    put_recipe(varying_dir, legacy_pixel, legacy_name);
+    put_recipe(varying_dir, normal_pixel, normalized_name);
+    uint64_t legacy_hash = _strtoui64(legacy_name, NULL, 16);
+    binary_save(original, legacy_hash);
+    unsigned before_load = binaries_loaded, before_link = atomic_load(&linked_programs);
+    scan_directory(varying_dir, 1);
+    assert(queued == 1 && queue && !queue->next && queue->hash != legacy_hash);
+    recipe_header *normalized = queue->bytes;
+    assert(!strcmp((char *)(normalized + 1), normal_vertex));
+    assert(!strcmp((char *)(normalized + 1) + normalized->vertex_size, normal_pixel));
+    pending = queue; scanned = 1; atomic_store(&warm_total, 1); atomic_store(&warm_done, 0);
+    d3d_shader_warm_step();
+    assert((uint32_t)d3d_shader_warm_progress() == 1 && binaries_loaded == before_load);
+    assert(atomic_load(&linked_programs) == before_link + 1);
+    GLuint nv = d3d_shader_compile_source(GL_VERTEX_SHADER, normal_vertex);
+    GLuint np = d3d_shader_compile_source(GL_FRAGMENT_SHADER, normal_pixel);
+    const char *single_name[] = {"vs_v0"};
+    unsigned before_reuse = atomic_load(&reused_programs), before_programs = program_count;
+    assert(d3d_warm_program(nv, np, 1, single_name));
+    assert(atomic_load(&reused_programs) == before_reuse + 1 && program_count == before_programs);
+    puts("PASS: legacy varying recipe normalized, deduplicated, warmed and reused without old binary");
     puts("PASS: old mediump Mojo skipped, current highp and legacy FF retained, learned files untouched");
     puts("PASS: exact GPU-stage reuse, unique stages, real recipe replay/reuse, one uniform owner, bounded corrupt input, measured main-menu completion, kept program binaries (loaded, refused, another driver)");
     return 0;

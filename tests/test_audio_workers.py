@@ -13,10 +13,8 @@ from build_x86_incremental import compiler_environment
 def main():
     out = ROOT / "build/audio-workers-test"
     out.mkdir(parents=True, exist_ok=True)
-    entries = []
-    for file, function in (("dsound.c", "mixer_main"), ("vorbis_native.c", "pool_main")):
-        source = (ROOT / "android/host" / file).read_text(encoding="utf-8")
-        entries.append(re.search(r"^static void \*" + function + r"\(.*?^\}", source, re.M | re.S).group())
+    source = (ROOT / "android/host/vorbis_native.c").read_text(encoding="utf-8")
+    entries = [re.search(r"^static void \*pool_main\(.*?^\}", source, re.M | re.S).group()]
     fixture = r'''
 #include <assert.h>
 #include <setjmp.h>
@@ -28,8 +26,8 @@ struct timespec { long tv_sec, tv_nsec; };
 #define TIMER_ABSTIME 1
 #define MIX_CHUNK 480
 #define DSTRACE(...) ((void)0)
-static int inherited_mask, resets, mixer_running, dstrace;
-static int mix_lock, pool_lock, pool_wake, pool_idle, pool_working;
+static int inherited_mask, resets;
+static int pool_lock, pool_wake, pool_idle, pool_working;
 static uint64_t pool_generation;
 typedef struct { int unused; } par_job;
 static par_job *pool_job;
@@ -46,23 +44,12 @@ static void pthread_mutex_unlock(int *lock) { assert(inherited_mask == 255 && lo
 static void pthread_cond_wait(int *condition, int *lock) { assert(condition == &pool_wake && lock == &pool_lock); longjmp(idle, 1); }
 static void pthread_cond_broadcast(int *condition) { (void)condition; }
 static void par_work(par_job *job) { (void)job; assert(0); }
-static void mix_chunk(float *pcm, uint32_t frames) {
-    assert(inherited_mask == 255 && frames == MIX_CHUNK);
-    for (unsigned i = 0; i < 2 * frames; ++i) pcm[i] = 0.25f;
-}
-static void void_audio_output(const int16_t *pcm, uint32_t frames) {
-    assert(inherited_mask == 255 && frames == MIX_CHUNK && pcm[0] == 8191);
-    mixer_running = 0;
-}
 /* PRODUCTION */
 int main(void) {
-    inherited_mask = 128; mixer_running = 1;
-    mixer_main(NULL);
-    assert(resets == 1 && inherited_mask == 255);
     inherited_mask = 128;
     if (!setjmp(idle)) pool_main(NULL);
-    assert(resets == 2 && inherited_mask == 255);
-    puts("PASS: mixer and Vorbis worker restore host affinity before mixing, decoding or waiting");
+    assert(resets == 1 && inherited_mask == 255);
+    puts("PASS: Vorbis worker restores host affinity before decoding or waiting");
     return 0;
 }
 '''

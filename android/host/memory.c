@@ -42,6 +42,7 @@ static uint32_t guest_user_top = GUEST_USER_TOP;
  * pages, so a host page carries the most open protection of the guest
  * pages in it, and is only discarded when none of them stays committed. */
 static uint32_t host_page = 4096;
+void void_files_note_protect(uint32_t address, uint32_t size, uint32_t protect);
 
 uint32_t void_vm_user_top(void) { return guest_user_top; }
 
@@ -369,6 +370,7 @@ int void_vm_protect(uint32_t address, uint32_t size, uint32_t protect, uint32_t 
     }
     free(before);
     pthread_mutex_unlock(&vm_lock);
+    void_files_note_protect(address, size, protect);
     return 1;
 }
 

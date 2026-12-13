@@ -264,11 +264,11 @@ def generated_body():
 
 
 def compiler_environment():
-    vswhere = str(Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe")
+    vswhere = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
     vs = Path(subprocess.check_output([vswhere, "-latest", "-products", "*",
                                       "-property", "installationPath"], text=True).strip())
     msvc = sorted((vs / "VC/Tools/MSVC").iterdir(), reverse=True)[0]
-    sdk = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10"
+    sdk = Path(r"C:\Program Files (x86)\Windows Kits\10")
     version = sorted((sdk / "Lib").iterdir(), reverse=True)[0].name
     compiler = msvc / "bin/Hostx64/x86/cl.exe"
     env = os.environ.copy()

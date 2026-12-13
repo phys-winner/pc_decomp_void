@@ -79,7 +79,7 @@ FP1(_CIcosh, cosh(x))
 FP1(_CItanh, tanh(x))
 FP2(_CIpow, pow(a, b))
 FP2(_CIatan2, atan2(a, b))
-FP2(_CIfmod, fmod(a, b))
+FP2(_CIfmod, a == 0.0 && isfinite(b) && b != 0.0 ? 0.0 : fmod(a, b))
 
 /* double arg in the stack slots, result in ST(0). */
 #define FD1(name, expr) RAW_EXPORT(CRT, name) { double x = arg_double(0); FP_PUSH(expr); g_esp += 4u; }
@@ -88,13 +88,22 @@ FD1(ceil, ceil(x))
 /* double arg, int result in EAX. */
 CDECL_EXPORT(CRT, _finite) { return (uint32_t)(isfinite(arg_double(0)) ? 1 : 0); }
 CDECL_EXPORT(CRT, _isnan) { return (uint32_t)(isnan(arg_double(0)) ? 1 : 0); }
-CDECL_EXPORT(CRT, _fpclass) {
-    double v = arg_double(0);
-    if (isnan(v)) return 0x0002;                 /* _FPCLASS_QNAN */
-    if (isinf(v)) return v < 0 ? 0x0004 : 0x0200;/* _FPCLASS_NINF / _FPCLASS_PINF */
-    if (v == 0) return signbit(v) ? 0x0020 : 0x0040;
-    if (v < 0) return 0x0008;                    /* _FPCLASS_NN */
-    return 0x0100;                               /* _FPCLASS_PN */
+CDECL_EXPORT(CRT, _fpclass)
+{
+    /* Inspect the incoming bits: arithmetic can quiet a signaling NaN. */
+    uint64_t bits = (uint64_t)ARG(0) | ((uint64_t)ARG(1) << 32);
+    uint64_t fraction = bits & 0x000FFFFFFFFFFFFFull;
+    unsigned exponent = (unsigned)(bits >> 52) & 0x7FFu;
+    int negative = (int)(bits >> 63);
+    if (exponent == 0x7FFu) {
+        if (fraction) return (fraction & 0x0008000000000000ull) ? 0x0002 : 0x0001;
+        return negative ? 0x0004 : 0x0200;
+    }
+    if (!exponent) {
+        if (fraction) return negative ? 0x0010 : 0x0080;
+        return negative ? 0x0020 : 0x0040;
+    }
+    return negative ? 0x0008 : 0x0100;
 }
 
 /* atof is __cdecl with a char* argument, returning a double in ST(0). */

@@ -1,8 +1,8 @@
 param(
-    [Parameter(Mandatory=$true)][string]$GameDirectory
+    [string]$GameDirectory = 'C:\Program Files (x86)\Steam\steamapps\common\The Void\bin\win32'
 )
 $ErrorActionPreference = 'Stop'
-if ([IntPtr]::Size -ne 4) { throw 'Run this dependency probe in 32-bit Windows PowerShell (SysWOW64).' }
+if ([IntPtr]::Size -ne 4) { throw 'Run this dependency probe in C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe (32-bit).' }
 if (!(Test-Path -LiteralPath "$GameDirectory\Game.exe")) { throw "Original game missing: $GameDirectory" }
 Set-Location -LiteralPath $GameDirectory
 [Environment]::CurrentDirectory = $GameDirectory

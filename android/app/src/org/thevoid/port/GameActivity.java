@@ -16,6 +16,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
+import java.util.HashSet;
+import org.thevoid.port.launcher.FpsOverlay;
 import org.thevoid.port.launcher.Launch;
 
 /**
@@ -66,7 +68,12 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     private static native void nativeSetDisplayRate(float hz);
     private static native void nativeSetFrameLimit(int hz);
     static native void nativeSetReflections(boolean on);
-    private static native boolean nativeCompileService(String page);
+    /** False: the renderer id was refused (its renderer failure record is written). */
+    static native boolean nativeSetRenderer(String backend);
+    static native void nativeSetLibraryFolder(String folder);
+    /** FpsOverlay.Source: intervals between presented frames in microseconds; returns their count so far. */
+    static native long nativeFrameTimes(int[] intervalsUs);
+    private FpsOverlay fpsOverlay;
     private static native void nativeSetDisplayRefresh(float hz);
     private static native void nativePause(boolean paused);
 
@@ -88,7 +95,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
             String title = attribute(info, "Title");
             int dash = title.indexOf(" - ");
             this.title = dash > 0 ? title.substring(0, dash) : title.isEmpty() ? dir.getName() : title;
-            String menu = read(ScriptOverrides.file(dir, "data/Properties/Strings/menu.txt"));
+            String menu = read(ScriptOverrides.resourceFile(dir, "Properties/Strings/menu.txt"));
             this.language = menu.codePoints().anyMatch(c -> c >= 0x0400 && c <= 0x04ff) ? "Russian" : attribute(languages, "Name");
             boolean tension = eng.equalsIgnoreCase("Tension");
             this.library = tension ? "void_tension" : "void";
@@ -118,6 +125,31 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    /** The selected renderer did not start or lost its device (renderer failure policy of 24 November 2026; native
+     *  android_main.c void_renderer_failed, any thread). The native record (time since the first presented frame)
+     *  is kept when it is there; the launcher then offers the next renderer of its list, or says that none is left.
+     *  Ends the process. */
+    /** The native entry (android_main.c holds this class, not the activity). */
+    static void onNativeRendererFailed(String reason, boolean deviceLost) {
+        GameActivity activity = current;
+        if (activity != null) activity.onRendererFailed(reason, deviceLost);
+        else android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    private static volatile GameActivity current;
+
+    void onRendererFailed(String reason, boolean deviceLost) {
+        android.util.Log.e("TheVoid", "renderer failure (" + (deviceLost ? "device lost" : "did not start") + "): " + reason);
+        String record = android.system.Os.getenv("PORT_RENDERER_FAILURE");
+        if (record == null || record.isEmpty() || !new File(record).isFile()) {
+            launch.rendererFailed(reason, deviceLost);
+            return;
+        }
+        Launch.openLauncher(this, launch.distribution());
+        finish();
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     private File base;
     private boolean started;   /* the native library is loaded and the game runs */
     /** The lifted game runs once per process: the launcher comes back here. */
@@ -126,6 +158,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         launch = Launch.attach(this);
+        current = this;
         Settings.portLanguage = launch.language();
         if (running) {
             restart();
@@ -164,10 +197,11 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     private final ShaderCache.NativeWork nativePreparation = new ShaderCache.NativeWork();
     private volatile int preparationPhase, cacheCompleted, cacheTotal;
     private final Runnable preparationTick = this::updatePreparation;
-    private long reportedMissingShader;
+    private final HashSet<Long> reportedMissingShaders = new HashSet<>();
     /* The overlay holds the screen (startup, the main menu's preparation):
      * the layer is paused under it. In play it is a badge only. */
     private boolean preparationBlocking = true;
+    private boolean warmGlesShaders = true;
 
     void applyPortSettings() {
         nativeSetGameplayOptions(settings.fieldOfView, settings.veinBrightness);
@@ -178,6 +212,17 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
          * settings.xml: the layer's own menu otherwise left it untouched and
          * the switch seemed to do nothing. */
         nativeConsoleCommand("setting PortHeadBob " + (settings.headBob ? "1" : "0"));
+    }
+
+    /** Called after the game saves an FPS choice from its options. */
+    void fpsChanged() {
+        if (!org.thevoid.port.launcher.FpsOption.save(this, settings.fpsLimit))
+            android.util.Log.e("TheVoid", "could not save frame limit to launcher choices");
+        settings.save();
+        applyFrameRate();
+        CharSequence warning = new LauncherHooks().optionWarning(this, "fps_limit", Integer.toString(settings.fpsLimit));
+        if (warning != null) runOnUiThread(() -> new android.app.AlertDialog.Builder(this)
+            .setMessage(warning).setPositiveButton(android.R.string.ok, null).show());
     }
 
     /* The touch layout's editor holds the game still (its clock and its
@@ -229,8 +274,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         /* Testing: another user folder, a fresh profile whose saves are apart
          * from the player's (am start ... --es userdata NAME). */
         String userdata = getIntent() != null ? getIntent().getStringExtra("userdata") : null;
-        if (userdata == null || !userdata.matches("userdata-[A-Za-z0-9_]+")) userdata = "userdata";
-        File data = new File(base, userdata);
+        File data = Layout.profile(Launcher.baseDir(), Settings.legacyGame, userdata);
         prepareAssets(release, data, root);
     }
 
@@ -239,9 +283,17 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         preparationPhase = cacheCompleted = cacheTotal = 0;
         preparationPanel.post(preparationTick);
         preparation = new Thread(() -> {
+            InstallUse.Run use = null;
             try {
+                /* Before recovery and any archive read. Released if this attempt
+                 * stops before the engine is up; the engine keeps it for the process. */
+                use = InstallUse.Run.start(release.dir);
+                if (Thread.currentThread().isInterrupted()) return;
+                DataCleanup.recoverForLaunch(release.dir);
+                settings.bindGame(release.dir);
+                if (Thread.currentThread().isInterrupted()) return;
                 android.system.Os.setenv("PORT_OPTION_LARGE_ADDRESS_AWARE", launch.option("large_address_aware"), true);
-                Profile.migrateGame(Launcher.baseDir(), release.dir, data.getName());
+                Layout.moveProfile(Launcher.baseDir(), release.dir, Settings.legacyGame);
                 if (!data.isDirectory() && !data.mkdirs()) throw new java.io.IOException("cannot create " + data);
                 if (!libraryLoaded) {
                     /* Unpacked from the APK on the first start of a build; a pushed
@@ -262,21 +314,44 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
                 preparationPhase = 2;
                 File images = Images.dir(this, Launcher.baseDir(), release.images, release.dir);
                 if (Thread.currentThread().isInterrupted()) return;
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    preparation = null;
-                    startPrepared(release, data, root, overrides, images);
-                });
+                InstallUse.Run pass = use;
+                use = null;
+                try {
+                    runOnUiThread(() -> {
+                        try {
+                            if (!isFinishing() && !isDestroyed()) {
+                                preparation = null;
+                                startPrepared(release, data, root, overrides, images, pass);
+                            }
+                        } finally {
+                            pass.close();
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    pass.close();
+                    throw e;
+                }
             } catch (java.io.IOException | LinkageError | android.system.ErrnoException e) {
                 android.util.Log.e("TheVoid", "startup preparation failed", e);
+                /* Drop the lease before the dialog exists, so Retry cannot collide with this attempt. */
+                if (use != null) {
+                    use.close();
+                    use = null;
+                }
+                boolean busy = e instanceof InstallUse.Busy;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     preparation = null;
                     preparationFailed = true;
                     preparationPanel.removeCallbacks(preparationTick);
-                    showPreparationDialog(startupText("Preparation failed", "Ошибка подготовки",
-                            "Vorbereitung fehlgeschlagen", "Przygotowanie nie powiodło się"),
-                        e instanceof Images.OriginalRequired ? String.format(java.util.Locale.ROOT,
+                    showPreparationDialog(busy
+                            ? startupText("Installation in use", "Установка занята", "Installation wird verwendet", "Instalacja jest używana")
+                            : startupText("Preparation failed", "Ошибка подготовки", "Vorbereitung fehlgeschlagen", "Przygotowanie nie powiodło się"),
+                        busy ? startupText("Cleanup or another session is using this installation. Finish that, then try again.",
+                            "Очистка или другой сеанс использует эту установку. Завершите его и повторите попытку.",
+                            "Die Bereinigung oder eine andere Sitzung verwendet diese Installation. Beenden Sie sie und versuchen Sie es erneut.",
+                            "Czyszczenie lub inna sesja używa tej instalacji. Zakończ ją i spróbuj ponownie.")
+                        : e instanceof Images.OriginalRequired ? String.format(java.util.Locale.ROOT,
                             startupText("Tension needs %s from the original Polish 2008 game. Restore the complete bin/win32 folder and try again.",
                                 "Для Tension нужен %s из оригинальной польской игры 2008 года. Восстановите полную папку bin/win32 и повторите попытку.",
                                 "Tension benötigt %s aus dem polnischen Original von 2008. Stellen Sie den vollständigen Ordner bin/win32 wieder her und versuchen Sie es erneut.",
@@ -286,12 +361,17 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
                         startupText("Retry", "Повторить", "Erneut versuchen", "Ponów"), () -> prepareAssets(release, data, root),
                         startupText("Back", "Назад", "Zurück", "Wstecz"), this::finish);
                 });
+            } finally {
+                if (use != null) use.close();
             }
         }, "void-prepare");
         preparation.start();
     }
 
-    private void startPrepared(Release release, File data, FrameLayout root, java.util.Set<String> overrides, File images) {
+    private void startPrepared(Release release, File data, FrameLayout root, java.util.Set<String> overrides, File images,
+            InstallUse.Run use) {
+        /* The background recovery may have written the 44100 marker. Bind this release, not Launch.folder. */
+        settings.bindGame(release.dir);
         String eng = Release.attribute(Release.read(new File(release.dir, "data/info.xml")), "EngTitle");
         File profileDir = new File(data, "ProgramData/Ice-pick Lodge/" + (eng.isEmpty() ? "Void" : eng));
         profileDir.mkdirs();
@@ -303,6 +383,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         File gameSettings = new File(data, "overrides/settings.xml");
         Profile.ensureSettings(new File(release.dir, "data/settings.xml"), gameSettings, settings.gameProps());
         if (nativeMenu) {
+            /* The launcher holds the last selection across both profiles. */
+            Profile.setProps(gameSettings, java.util.Collections.singletonMap("PortFPSLimit", Integer.toString(settings.fpsLimit)));
             settings.loadFromGame(gameSettings);
             /* An interface scale beyond the slider's end (it went to 200 %
              * while it scaled only the text) is written back as used. */
@@ -316,6 +398,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         } else {
             Profile.setProps(gameSettings, settings.gameProps());
         }
+        publishSoundChoice(gameSettings);
         settings.skipIntro = launch.skipIntro();
         Profile.setProps(gameSettings, java.util.Collections.singletonMap("PortSkipIntro", settings.skipIntro ? "1" : "0"));
         settings.save();
@@ -352,6 +435,13 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         controls = new Controls(this, settings, new Haptics(this), gameSettings,
             Profile.actions(actionsXml, gameSettings), settings.startKey(), nativeMenu, release.library.equals("void_tension"));
         root.addView(controls, new FrameLayout.LayoutParams(-1, -1));
+        /* The launcher's FPS overlay (app.performanceHud): null while the player keeps it off,
+           and then the host records no frame times. Above the picture, below the touch layer. */
+        fpsOverlay = FpsOverlay.create(this, GameActivity::nativeFrameTimes);
+        if (fpsOverlay != null) {
+            root.addView(fpsOverlay, 1, new FrameLayout.LayoutParams(-1, -1));
+            fpsOverlay.start();
+        }
         preparationPanel.bringToFront();
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -376,34 +466,24 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
          * render height of 540 whatever the render scale, times the interface scale. */
         nativeSetFontScale(1f);
         nativeSetPhysicalSize(size[0], size[1]);
-        /* The physics steps at the display's fastest rate (a game draws at it),
-         * or at the player's frame limit: the display is asked for the mode of
-         * that rate, and the host keeps to the limit should it stay faster. */
-        android.view.Display display = getWindowManager().getDefaultDisplay();
-        float hz = display.getRefreshRate();
-        if (android.os.Build.VERSION.SDK_INT >= 23)
-            for (android.view.Display.Mode m : display.getSupportedModes())
-                if (m.getPhysicalHeight() == display.getMode().getPhysicalHeight())
-                    hz = Math.max(hz, m.getRefreshRate());
-        int limit = settings.fpsLimit > 0 && settings.fpsLimit < Math.round(hz) ? settings.fpsLimit : 0;
-        android.view.Display.Mode limited = limit > 0 ? Settings.modeFor(display, limit) : null;
-        android.view.WindowManager.LayoutParams attributes = getWindow().getAttributes();
-        attributes.preferredDisplayModeId = limited != null ? limited.getModeId() : 0;
-        getWindow().setAttributes(attributes);
-        nativeSetFrameLimit(limit);
-        nativeSetDisplayRefresh(display.getRefreshRate());
-        android.util.Log.i("TheVoid", "frame limit " + (limit > 0 ? limit + " (display mode " + (limited != null
-            ? limited.getModeId() : "none") + ")" : "none"));
-        if (limit > 0) hz = limit;
-        nativeSetDisplayRate(hz);
+        applyFrameRate();
+        nativeSetDisplayRefresh(getWindowManager().getDefaultDisplay().getRefreshRate());
         nativeSetGameplayOptions(settings.fieldOfView, settings.veinBrightness);
         nativeSetReflections(settings.reflections);
-        android.util.Log.i("TheVoid", "display refresh up to " + hz + " Hz");
-        bindCompileService(release, data, images);
+        String renderer = launch.renderer();
+        /* The launcher selects GLES; an explicit Vulkan intent is reserved for QA. */
+        nativeSetLibraryFolder(getApplicationInfo().nativeLibraryDir);
+        String chosen = "vulkan".equals(renderer) ? "vulkan" : "gles";
+        warmGlesShaders = "gles".equals(chosen);
+        if (!nativeSetRenderer(chosen)) {
+            onRendererFailed("renderer \"" + chosen + "\" refused: unknown backend", false);
+            return;
+        }
         launch.starting();
         started = running = nativeStart(release.dir.getAbsolutePath(), data.getAbsolutePath(),
                 images.getAbsolutePath(), new File(getFilesDir(), "shadercache").getAbsolutePath(),
-                game[0], game[1], new File(base, "verbose").exists());
+                game[0], game[1], new File(base, "verbose").exists() || new File(Launcher.baseDir(), "verbose").exists());
+        if (started) use.keepForProcess();
         if (!started) {
             preparationFailed = true;
             String title = startupText("Could not start the game", "Не удалось запустить игру",
@@ -436,13 +516,12 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
              * compile would on Windows; play goes on (a restart would not
              * bring it): noted in the log once. */
             long missing = nativeMissingShader();
-            if (missing != 0 && missing != reportedMissingShader) {
-                reportedMissingShader = missing;
+            if (missing != 0 && reportedMissingShaders.add(missing)) {
                 android.util.Log.w("TheVoid", "scene shader unavailable: " + Long.toHexString(missing));
             }
             long hud = nativeHudState();
             if ((hud >>> 32) != 0) launch.firstFrame((FrameLayout)controls.getParent());
-            long progress = nativeShaderProgress(), warmup = nativeShaderWarmup();
+            long progress = nativeShaderProgress(), warmup = warmGlesShaders ? nativeShaderWarmup() : 0;
             boolean menu = (hud & 0x100000) != 0;
             if (!startupReady && (hud & (0x2000 | 0x100000)) != 0) {
                 startupReady = true;
@@ -457,8 +536,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
                     && nativePreparation.settled(now)) startupReady = true;
             total = (int)(warmup >>> 32);
             completed = (int)warmup;
-            boolean warming = total > 0 && completed < total;
-            boolean visible = warming || menu && total == 0 || (startupReady ? stalledWork : !video || stalledWork);
+            boolean warming = warmGlesShaders && (total > 0 && completed < total || menu && total == 0);
+            boolean visible = warming || (startupReady ? stalledWork : !video || stalledWork);
             /* Once the main menu is reachable the preparation is only a badge:
              * the native warm loop is time-sliced on the present thread, so the
              * menu (and play) stay interactive while it finishes. Blocking is
@@ -470,7 +549,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
                 return;
             }
             title = startupText("Preparing graphics", "Подготовка графики", "Grafik wird vorbereitet", "Przygotowywanie grafiki");
-            if (warming || menu && total == 0) {
+            if (warming) {
                 detail = startupText("Preparing in the main menu", "Подготовка в главном меню", "Vorbereitung im Hauptmenü", "Przygotowywanie w menu głównym");
                 if (total > 0) detail += "  ·  " + (100L * completed / total) + "%";
             } else {
@@ -508,6 +587,15 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         if (started && resumed && controls != null && preparationBlocking != wasBlocking) {
             if (preparationBlocking) controls.pause(); else controls.resume();
         }
+    }
+
+    /** Every start publishes whether this install is 44 kHz only. The rate is forced only then. */
+    private void publishSoundChoice(File gameSettings) {
+        boolean pruned = settings.highAudioOnly();
+        java.util.Map<String, String> sound = new java.util.LinkedHashMap<>();
+        sound.put("PortSound44Only", pruned ? "1" : "0");
+        if (pruned) sound.put("PortSoundRate", "44");
+        Profile.setProps(gameSettings, sound);
     }
 
     private static String startupText(String en, String ru, String de, String pl) {
@@ -584,6 +672,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
                 ? getIntent().getStringExtra(Launch.EXTRA_DISTRIBUTION) : launch.distribution());
             i.putExtra(Launcher.EXTRA_GAME, getIntent().getStringExtra(Launcher.EXTRA_GAME));
             i.putExtra("userdata", getIntent().getStringExtra("userdata"));
+            String renderer = getIntent().getStringExtra(Launch.EXTRA_RENDERER);
+            if (renderer == null) renderer = launch.renderer();
+            if (renderer != null) i.putExtra(Launch.EXTRA_RENDERER, renderer);
         }
         startActivity(i);
     }
@@ -645,8 +736,42 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
         gameSurface = holder;
+        applyFrameRate();
         if (libraryLoaded) nativeSurface(holder.getSurface());
     }
+    /** Apply a frame cap and its best matching physical display mode. */
+    private void applyFrameRate() {
+        if (settings == null) return;
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        int limit = Settings.selectLimit(Settings.refreshRates(display), settings.fpsLimit);
+        float qa = getIntent() != null ? getIntent().getFloatExtra("frame_rate", 0f) : 0f;
+        if (qa > 0f) limit = Math.max(1, Math.round(qa));
+        android.view.Display.Mode mode = Settings.modeFor(display, limit);
+        float modeHz = mode.getRefreshRate();
+        WindowManager.LayoutParams attributes = getWindow().getAttributes();
+        if (attributes.preferredDisplayModeId != mode.getModeId()) {
+            attributes.preferredDisplayModeId = mode.getModeId();
+            getWindow().setAttributes(attributes);
+        }
+        if (libraryLoaded) {
+            nativeSetFrameLimit(limit < Math.round(modeHz) ? limit : 0);
+            nativeSetDisplayRate(qa > 0f ? qa : limit);
+        }
+        if (gameSurface != null && qa >= 0f && android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                float rate = qa > 0f ? qa : limit;
+                if (android.os.Build.VERSION.SDK_INT >= 31)
+                    gameSurface.getSurface().setFrameRate(rate, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        android.view.Surface.CHANGE_FRAME_RATE_ALWAYS);
+                else gameSurface.getSurface().setFrameRate(rate, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            } catch (RuntimeException e) {
+                android.util.Log.w("TheVoid", "frame rate vote failed: " + e);
+            }
+        }
+        android.util.Log.i("TheVoid", "frame rate vote " + (qa > 0f ? qa : limit) + " mode " + modeHz
+            + " (" + (qa < 0f ? "QA no vote" : qa > 0f ? "QA" : "frame limit") + ")");
+    }
+
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) { }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         gameSurface = null;
@@ -672,6 +797,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         resumed = false;
         nativePreparation.reset();
         if (preparationPanel != null) preparationPanel.removeCallbacks(preparationTick);
+        if (fpsOverlay != null) fpsOverlay.stop();
         if (started) {
             controls.pause();
             nativePause(true);   /* the game's clock stops too */
@@ -685,6 +811,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         getSystemService(android.hardware.display.DisplayManager.class).registerDisplayListener(refreshListener, null);
         if (started) nativeSetDisplayRefresh(getWindowManager().getDefaultDisplay().getRefreshRate());
         resumed = true;
+        if (fpsOverlay != null) fpsOverlay.start();
         if (preparationPanel != null) {
             preparationPanel.removeCallbacks(preparationTick);
             preparationPanel.post(preparationTick);
@@ -699,38 +826,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /* The shader compile service, in the game's own library: a variant the
-     * caches lack is compiled there while the game draws on.
-     * <profile>/shadercache/no-compile-service, or no on-device compiler,
-     * leaves it out: the game compiles such a variant itself, in the frame. */
-    private android.content.ServiceConnection compileService;
-
-    private void bindCompileService(Release release, File data, File images) {
-        File cache = new File(data, "shadercache");
-        if (new File(cache, "no-compile-service").exists() || new File(cache, "no-device-compile").exists()) return;
-        File page = new File(getFilesDir(), "shaderservice");
-        if (!nativeCompileService(page.getAbsolutePath())) return;
-        android.content.Intent i = new android.content.Intent(this, ShaderCompilerService.class)
-            .putExtra(ShaderCompilerService.LIBRARY, release.library)
-            .putExtra(ShaderCompilerService.GAME, release.dir.getAbsolutePath())
-            .putExtra(ShaderCompilerService.DATA, data.getAbsolutePath())
-            .putExtra(ShaderCompilerService.IMAGES, images.getAbsolutePath())
-            .putExtra(ShaderCompilerService.PAGE, page.getAbsolutePath());
-        android.content.ServiceConnection connection = new android.content.ServiceConnection() {
-            @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder binder) {}
-            @Override public void onServiceDisconnected(android.content.ComponentName name) {
-                android.util.Log.w("TheVoid", "shader compile service lost");
-            }
-        };
-        if (bindService(i, connection, BIND_AUTO_CREATE)) compileService = connection;
-        else android.util.Log.w("TheVoid", "shader compile service unavailable");
-    }
-
     @Override protected void onDestroy() {
-        if (compileService != null) {
-            unbindService(compileService);
-            compileService = null;
-        }
         if (preparation != null) preparation.interrupt();
         if (preparationPanel != null) preparationPanel.removeCallbacks(preparationTick);
         super.onDestroy();

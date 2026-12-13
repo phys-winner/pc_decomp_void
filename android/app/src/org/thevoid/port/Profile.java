@@ -13,18 +13,6 @@ import java.util.Map;
 final class Profile {
     private Profile() { }
 
-    /** Two installed games keep their profiles; migration is only within one game generation. */
-    static void migrateGame(File fromGame, File toGame, String profile) throws IOException {
-        File original = fromGame;
-        if (!ScriptOverrides.file(original, "data/info.xml").isFile()) {
-            java.util.List<File> copies = Launcher.copies(original);
-            if (copies.size() != 1) return;
-            original = copies.get(0);
-        }
-        if (!new GameActivity.Release(original).library.equals(new GameActivity.Release(toGame).library)) return;
-        migrate(new File(fromGame, profile), new File(toGame, profile));
-    }
-
     /** Move the old shared profile into the chosen installation; existing destination files win. */
     static void migrate(File from, File to) throws IOException {
         if (java.nio.file.Files.isSymbolicLink(from.toPath()) || java.nio.file.Files.isSymbolicLink(to.toPath()))
@@ -65,8 +53,9 @@ final class Profile {
     }
 
     static void writeSound(File dir, Settings s) {
+        int rate = DataCleanup.clampSoundRate(s.publishedSoundRate(), s.highAudioOnly());
         write(new File(dir, "scfg.xml"), "﻿<?xml version=\"1.0\" encoding=\"utf-8\" ?>\r\n<Sound>\r\n\t<Quality rate=\""
-            + (s.soundRate == 22 ? 22 : 44) + "\" />\r\n</Sound>\r\n");
+            + rate + "\" />\r\n</Sound>\r\n");
     }
 
     /** MouseSensitivity 1 once, whatever the release ships (the Russian

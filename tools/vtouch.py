@@ -30,9 +30,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from toolchain import ADB, SDK, JAVA_HOME
-
 ROOT = Path(__file__).resolve().parents[1]
+ADB = os.environ.get("ADB", str(Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platform-tools/adb.exe"))
+SDK = Path(os.environ.get("ANDROID_SDK", str(Path.home() / "AppData/Local/Android/Sdk")))
+JAVA_HOME = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1"))
 REMOTE = "/data/local/tmp/void/vtouch.dex"
 STEP = 16   # ms between moves
 
@@ -134,17 +135,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["build", "run"])
     p.add_argument("gestures", nargs="*")
-    p.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL"),
-                        required=not (os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL")))
+    p.add_argument("--serial", default=os.environ.get("VOID_SERIAL"), required=not os.environ.get("VOID_SERIAL"))
     a = p.parse_args()
     if a.command == "build":
         out = ROOT / "build/vtouch"
         (out / "classes").mkdir(parents=True, exist_ok=True)
-        jar = SDK / "platforms/android-36/android.jar"
+        jar = SDK / "platforms/android-37.2/android.jar"
         subprocess.run([str(JAVA_HOME / "bin/javac.exe"), "--release", "8", "-cp", str(jar), "-d", str(out / "classes"),
                         str(ROOT / "tools/vtouch/VTouch.java")], check=True)
         classes = [str(c) for c in (out / "classes").rglob("*.class")]
-        subprocess.run([str(SDK / "build-tools/36.1.0/d8.bat"), "--lib", str(jar), "--min-api", "26", "--output", str(out),
+        subprocess.run([str(SDK / "build-tools/37.0.0/d8.bat"), "--lib", str(jar), "--min-api", "26", "--output", str(out),
                         *classes], check=True)
         subprocess.run([ADB, "-s", a.serial, "push", str(out / "classes.dex"), REMOTE], check=True, capture_output=True)
         print("vtouch pushed")

@@ -15,12 +15,14 @@ def main():
     out = ROOT / "build/shader-warm-test"
     out.mkdir(parents=True, exist_ok=True)
     source = (ROOT / "android/host/shader_warm.c").read_text(encoding="utf-8")
-    (out / "shader-warm.h").write_text(re.sub(r"^#include .*\n", "", source, flags=re.M))
+    body = re.sub(r"^#include .*\n", "", source, flags=re.M)
+    (out / "shader-warm.h").write_text('#include "void_shaderlib.h"\n' + body)
     stage = (ROOT / "android/host/d3d9_shader.c").read_text(encoding="utf-8")
     cache = re.search(r"^typedef struct compiled_stage \{.*?^#define compile d3d_shader_compile_source", stage, re.M | re.S).group()
     (out / "stage-cache.h").write_text(cache)
     compiler, env, _ = compiler_environment()
-    run = subprocess.run([str(compiler), "/nologo", "/O2", "/W4", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(out),
+    run = subprocess.run([str(compiler), "/nologo", "/O2", "/W4", "/D_CRT_SECURE_NO_WARNINGS",
+                          "/I" + str(out), "/I" + str(ROOT / "android/host"),
                           str(ROOT / "tests/shader_warm_probe.c"), "/Fo" + str(out / "probe.obj"),
                           "/Fe" + str(out / "probe.exe")], env=env, capture_output=True, text=True)
     (out / "build.log").write_text(run.stdout + run.stderr)
@@ -30,8 +32,7 @@ def main():
     # Translate every unique shipped stage with the pinned Android parser and
     # the production GLSL repairs before asking a device driver to compile it.
     helpers = stage[stage.index("static char *insert_before"):stage.index("d3d_shader *d3d_shader_create")]
-    warm = re.search(r"^int d3d_shader_warm_bytecode\(.*?^\}", stage, re.M | re.S).group()
-    (out / "translate.h").write_text(helpers + "\n" + warm)
+    (out / "translate.h").write_text(helpers + "\n")
     (out / "translate.c").write_text(r'''
 #include <assert.h>
 #include <ctype.h>
@@ -63,7 +64,20 @@ int main(int argc, char **argv) {
         FILE *f = fopen(path, "rb"); assert(f && !fseek(f, 0, SEEK_END));
         long size = ftell(f); assert(size > 4 && !fseek(f, 0, SEEK_SET));
         void *bytes = malloc((size_t)size); assert(fread(bytes, 1, (size_t)size, f) == (size_t)size); fclose(f);
-        if (!d3d_shader_warm_bytecode(bytes, (uint32_t)size)) { fprintf(stderr, "failed: %s\n", path); return 1; }
+        uint32_t ver = 0; memcpy(&ver, bytes, 4);
+        int pixel = (ver >> 16) == 0xffffu;
+        const MOJOSHADER_parseData *pd = MOJOSHADER_parse("glsles3", "main", bytes, (unsigned)size, NULL, 0, NULL, 0, NULL, NULL, NULL);
+        uint8_t *synth = NULL;
+        if (!pd || pd->error_count) {
+            if (pd) MOJOSHADER_freeParseData(pd);
+            uint32_t n = 0;
+            synth = with_synthetic_ctab(bytes, (uint32_t)size, pixel, &n);
+            pd = synth ? MOJOSHADER_parse("glsles3", "main", synth, n, NULL, 0, NULL, 0, NULL, NULL, NULL) : NULL;
+        }
+        char *source = pd && !pd->error_count && pd->output ? patch_source(pd->output, pixel) : NULL;
+        GLuint gl = source ? compile(pixel ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER, source) : 0;
+        free(source); free(synth); if (pd) MOJOSHADER_freeParseData(pd);
+        if (!gl) { fprintf(stderr, "failed: %s\n", path); return 1; }
         free(bytes); ++count;
     }
     fclose(list); printf("PASS: %u unique shipped shader stages translated with production GLSL repairs\n", count); return 0;

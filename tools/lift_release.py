@@ -55,6 +55,48 @@ VORBIS_READ = bytes.fromhex("8b4424108b088b4424088b118b5224508b44240850ffd2c3")
 # twin's relocated fields give the release's value of each constant the host
 # reads from the image; the zlib messages are found as strings.
 TWINS = (
+    ("Sound", 0x1405E740, "SOUND_OUTPUT_COMMIT"),          # sound_platform.c: engine mix into the stream voice
+    # SOUND_RATE_SUFFIX is not a twin. The 2009 helper sub_14060070 is a real
+    # override (NATIVE_OVERRIDES). The same 20 bytes sit at Tension RVA
+    # 0x140602C0, but that address is not a catalogued function (no call, no
+    # pointer). find_twins would match the reloc-masked body and then raise
+    # because the hit is not a lifted function, which aborts --finish.
+    # The inlined file-open suffix reads the flag SOUND_MANAGER_INIT writes.
+    # Sound.dll platform (sound_platform.c). Manager init and the five cookie
+    # dtors fail this match on an immediate. pin_sound_exact_bodies checks
+    # their Tension bodies and refuses any other address.
+    ("Sound", 0x14060CE0, "SOUND_MANAGER_INIT"),
+    ("Sound", 0x14060460, "SOUND_MANAGER_DTOR"),
+    ("Sound", 0x1405ED80, "SOUND_STREAM_INIT"),
+    ("Sound", 0x1405E9C0, "SOUND_STREAM_DTOR"),
+    ("Sound", 0x14061FE0, "SOUND_LOAD_3D"),
+    ("Sound", 0x14062430, "SOUND_LOAD_2D"),
+    ("Sound", 0x14060140, "SOUND_FX_CLONE"),
+    ("Sound", 0x14061790, "SOUND_INST_3D"),
+    ("Sound", 0x14062840, "SOUND_INST_2D"),
+    ("Sound", 0x14061710, "SOUND_INST_3D_DTOR"),
+    ("Sound", 0x140627E0, "SOUND_INST_2D_DTOR"),
+    ("Sound", 0x1400A120, "SOUND_SOURCE_DTOR"),
+    ("Sound", 0x1405E870, "SOUND_STREAM_CURSOR"),
+    ("Sound", 0x1405EB60, "SOUND_STREAM_PLAY"),
+    ("Sound", 0x1405E540, "SOUND_CHANNEL_FREQUENCY"),
+    ("Sound", 0x1405E5B0, "SOUND_CHANNEL_VOLUME"),
+    ("Sound", 0x14009FC0, "SOUND_VOICE_VOLUME"),
+    ("Sound", 0x1400A6F0, "SOUND_VOICE_PLAY"),
+    ("Sound", 0x1400A370, "SOUND_VOICE_HOLD"),
+    ("Sound", 0x1400A3F0, "SOUND_VOICE_SEEK"),
+    ("Sound", 0x1400A600, "SOUND_VOICE_FREQUENCY"),
+    ("Sound", 0x1400A1A0, "SOUND_VOICE_DURATION"),
+    ("Sound", 0x14009E00, "SOUND_VOICE_STATUS"),
+    ("Sound", 0x1405FFE0, "SOUND_LISTENER_SET"),
+    ("Sound", 0x140600C0, "SOUND_LISTENER_GET"),
+    ("Sound", 0x14061650, "SOUND_3D_GET_DISTANCE"),
+    ("Sound", 0x140616A0, "SOUND_3D_SET_POSITION"),
+    ("Sound", 0x140616D0, "SOUND_3D_GET_POSITION"),
+    ("Sound", 0x1405F560, "SOUND_CHANNEL_REFILL"),
+    ("Sound", 0x1405F790, "SOUND_CHANNEL_RUN"),
+    ("Sound", 0x1405DA50, "SOUND_NOTIFY_REGISTER"),
+    ("Sound", 0x1405D900, "SOUND_NOTIFY_POLL"),
     ("Sound", 0x1400F440, "SOUND_VORBIS_OPEN1"),           # libvorbisfile (vorbis_native.c)
     ("Sound", 0x1400F540, "SOUND_VORBIS_OPEN2"),
     ("Sound", 0x14010500, "SOUND_VORBIS_READ"),
@@ -69,6 +111,8 @@ TWINS = (
     ("RendererD3D", 0x1616AED0, "RENDERER_SCENE_PASS"),
     ("RendererD3D", 0x161FCEC0, "RENDERER_PASS_BUILD"),
     ("RendererD3D", 0x161F8460, "RENDERER_PASS_SPLIT"),
+    ("RendererD3D", 0x1622FD40, "COMPOSER_CACHE_LOOKUP"),
+    ("RendererD3D", 0x16230BC0, "COMPOSER_CACHE_INSERT"),
     ("RendererD3D", 0x160D6ED0, "RENDERER_SAT"),           # renderer_region_native.c
     ("RendererD3D", 0x16013760, "RENDERER_REGION_LIGHT"),
     ("RendererD3D", 0x16014090, "RENDERER_REGION_WALK"),
@@ -84,7 +128,10 @@ TWINS = (
 )
 # Address-only twins used by the shader collector; their original bodies stay lifted.
 EFFECT_TWINS = (("RendererD3D", 0x16203D50, "RENDERER_EFFECT_PREGENERATE_VA"),
-                ("RendererD3D", 0x161F05F0, None))
+                ("RendererD3D", 0x161F05F0, None),
+                ("RendererD3D", 0x161A20C0, "COMPOSER_CTOR_VA"),
+                ("RendererD3D", 0x161A0EB0, "COMPOSER_GENERATOR_VA"),
+                ("FS", 0x12026040, "COMPOSER_VIEW_GETTER_VA"))
 TWIN_CONSTANTS = (   # (macro, the 2009 function whose twin holds it, the 2009 value)
     ("ENGINE_EPSILON", 0x110EC930, 0x11122974),            # float 1e-6
     ("ENGINE_FIXED_TO_UNITS", 0x110EC930, 0x11122D0C),     # float 0.005
@@ -118,22 +165,34 @@ SCENE_2009 = {"ENGINE_SCENE_FETCH": 0x110DE7C0, "ENGINE_STEP_RVA": 0x12A25C, "CS
 
 def load_release(name):
     spec = json.loads((ROOT / f"config/releases/{name}.json").read_text())
-    local = json.loads((ROOT / "port.json").read_text()).get("releases", {}).get(name, {})
-    game = (ROOT / local.get("game_directory", spec["game_directory"])).resolve()
-    physx = (ROOT / local.get("physx_directory", spec["physx_directory"])).resolve()
+    game = (ROOT / spec["game_directory"]).resolve()
     for module in spec["modules"]:
-        module["path"] = Path(module["file"].format(game=game, physx=physx))
+        module["path"] = Path(module["file"].format(game=game))
         module["base"] = int(module["base"], 0)
     return spec
 
 
 def capstone_catalog(release, module):
-    """Use the pinned Capstone catalog shipped with the port."""
-    config = ROOT / f"config/releases/{release}/{module['name']}.functions.json"
-    rows = json.loads(config.read_text())
+    """Function catalog of the original image (Capstone recursive descent)."""
+    work = ROOT / f"research/ida/{release}"
+    work.mkdir(parents=True, exist_ok=True)
+    image = work / module["path"].name
+    if not image.exists() or sha256(image.read_bytes()) != module["sha256"]:
+        image.write_bytes(module["path"].read_bytes())
+    out = work / f"{module['name']}.capstone.json"
+    if not out.exists():
+        print(f"{module['name']}: Capstone catalog", file=sys.stderr, flush=True)
+        subprocess.run([sys.executable, str(ROOT / "reference/pcrecomp/tools/disasm/disasm32.py"), str(image),
+                        "--output", str(out)], check=True)
+    data = json.loads(out.read_text())
+    rows = [{"address": f["address"], "size": f["size"], "entry_kind": f.get("entry_kind", "start")}
+            for f in data["functions"]]
     if len({r["address"] for r in rows}) != len(rows):
         raise ValueError(f"{module['name']}: duplicate catalog addresses")
-    return rows, {}
+    config = ROOT / f"config/releases/{release}/{module['name']}.functions.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(rows, indent=1) + "\n")
+    return rows, data.get("stats", {})
 
 
 def prepare(module, generated):
@@ -322,11 +381,71 @@ def find_compile_transforms(release, spec, generated):
             "constants": {hex(k): hex(v) for k, v in constants.items()}}
 
 
+# Tension Sound.dll bodies the reloc/call mask cannot see. Each row is the
+# 2009 VA, the Tension VA, the catalog size, the SHA-256 of that many bytes
+# in the original Tension Sound.dll, and the return instruction. The five
+# dtors differ by a GS cookie immediate. Manager init is the same size and
+# shape, but the primary DSBUFFERDESC dwFlags immediate is 0x19 in 2009 and
+# 0x11 in 2008; the native ctor does not create that buffer. A content match
+# at any other address is a mismatch, not a fallback.
+TENSION_SOUND_SHA = "08efe9908587e5f52f5dd84321259694204d79e1dd0c7f278420a973d3e27f02"
+SOUND_EXACT_PINS = (
+    ("SOUND_MANAGER_INIT", 0x14060CE0, 0x14060F30, 923,
+     "d944b16eb276e156660c82d4f00f2537a027884c2a8d3a563ff616f0c86e1210", b"\xC2\x0C\x00"),
+    ("SOUND_MANAGER_DTOR", 0x14060460, 0x140606B0, 243,
+     "0572b57de00ef60370fd426a6d89d7e2efb2b178d3a9e989b85d50910116a92c", b"\xC3"),
+    ("SOUND_STREAM_DTOR", 0x1405E9C0, 0x1405EC10, 173,
+     "c72e886905f0d9f3ebb3cab7ac84a7ea24b894a93e539086de6afb3eac0b9a51", b"\xC3"),
+    ("SOUND_INST_3D_DTOR", 0x14061710, 0x14061960, 115,
+     "7cef437e4d980629d72156f2480e5f2a7e51e6d930320df273dd5da00778e954", b"\xC3"),
+    ("SOUND_INST_2D_DTOR", 0x140627E0, 0x14062A30, 95,
+     "017767cded90abe7a2e15c4260fd6cf56381a4aa9e9b70ba696e06e546abd0ea", b"\xC3"),
+    ("SOUND_SOURCE_DTOR", 0x1400A120, 0x1400A2C0, 94,
+     "f6a81ccfea77e2f0de25cdff39d878612dec4def2fee7cfd0fc0f635b3c7f2ae", b"\xC3"),
+)
+
+
+def pin_sound_exact_bodies(release, spec, bodies, functions, twins):
+    """Add proven Tension Sound bodies the mask skipped, or refuse a different address."""
+    if release != "tension":
+        return twins
+    module = next(m for m in spec["modules"] if m["name"] == "Sound")
+    if module["sha256"] != TENSION_SOUND_SHA:
+        raise ValueError("Sound cookie dtors: tension spec hash is not the pinned Sound.dll")
+    raw = module["path"].read_bytes()
+    if sha256(raw) != TENSION_SOUND_SHA:
+        raise ValueError("Sound cookie dtors: Sound.dll on disk does not match the pinned hash")
+    image = pefile.PE(data=raw, fast_load=True)
+    old, new = bodies["Sound"]
+    lifted = functions["Sound"]
+    have = {row["macro"]: int(row["address"], 16) for row in twins}
+    for macro, old_va, address, size, digest, tail in SOUND_EXACT_PINS:
+        bound = have.get(macro)
+        if bound is not None and bound != address:
+            raise ValueError(f"{macro}: content twin 0x{bound:08X} is not pinned 0x{address:08X}")
+        if new.sizes.get(address) != size or address not in lifted or old.sizes.get(old_va) != size:
+            raise ValueError(f"{macro}: pinned 0x{address:08X} is not a lifted function of {size} bytes")
+        rva = address - module["base"]
+        original = image.get_data(rva, size)
+        if len(original) != size or sha256(original) != digest or not original.endswith(tail):
+            raise ValueError(f"{macro}: pinned body at 0x{address:08X} does not match")
+        rebased = new.read(address, size)
+        for index, (before, after) in enumerate(zip(original, rebased)):
+            if before == after:
+                continue
+            if not any((address + index - back) in new.relocs for back in range(4) if index >= back):
+                raise ValueError(f"{macro}: rebased body differs outside a relocation at +{index}")
+        if bound == address:
+            continue
+        twins.append({"macro": macro, "module": "Sound", "2009": hex(old_va), "address": hex(address)})
+    return twins
+
+
 def find_twins(release, spec, generated):
     """TWINS, TWIN_CONSTANTS and INFLATE_MESSAGES in this release, by content."""
     modules = {m["name"]: m for m in spec["modules"]}
     bodies, functions = {}, {}
-    for name in {twin[0] for twin in TWINS}:
+    for name in {twin[0] for twin in (*TWINS, *EFFECT_TWINS)}:
         module = modules[name]
         mine = generated / f"{module['prefix']}-x86"
         theirs = ROOT / f"generated/{module['prefix']}-x86"
@@ -341,9 +460,14 @@ def find_twins(release, spec, generated):
         rx, exits = old.body(address, *loose)
         copies, hits = old.matches(rx), new.matches(rx)
         if address not in copies or len(hits) != len(copies):
-            print(f"{macro}: no twin of 0x{address:08X} ({len(copies)} in 2009, {len(hits)} here)", flush=True)
+            if not (release == "tension" and macro in {row[0] for row in SOUND_EXACT_PINS}):
+                print(f"{macro}: no twin of 0x{address:08X} ({len(copies)} in 2009, {len(hits)} here)", flush=True)
             continue
         twin, size = hits[copies.index(address)], old.sizes[address]
+        if release == "tension" and macro in {row[0]: row[2] for row in SOUND_EXACT_PINS}:
+            pinned = {row[0]: row[2] for row in SOUND_EXACT_PINS}[macro]
+            if twin != pinned:
+                raise ValueError(f"{macro}: content twin 0x{twin:08X} is not pinned 0x{pinned:08X}")
         if twin not in functions[name] or new.sizes.get(twin) != size:
             raise ValueError(f"{macro}: twin 0x{twin:08X} is no lifted function of its size")
         if {i for i in range(size) if address + i in old.relocs} != {i for i in range(size) if twin + i in new.relocs}:
@@ -356,7 +480,7 @@ def find_twins(release, spec, generated):
             displacement = int.from_bytes(new.read(twin + at, width), "little", signed=True)
             fields[target] = twin + at + width + displacement
         found[address] = (name, twin, fields)
-        if macro == "RENDERER_EFFECT_PREGENERATE_VA":
+        if macro and macro.endswith("_VA"):
             values[macro] = twin
         elif macro is not None:
             twins.append({"macro": macro, "module": name, "2009": hex(address), "address": hex(twin)})
@@ -389,6 +513,7 @@ def find_twins(release, spec, generated):
         video_twins, video_values = find_theora(release, video, generated)
         twins += video_twins
         values.update(video_values)
+    twins = pin_sound_exact_bodies(release, spec, bodies, functions, twins)
     return twins, values
 
 

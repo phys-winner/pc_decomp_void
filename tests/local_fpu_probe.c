@@ -6,6 +6,7 @@
 uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi, g_fs_base, g_gs_base, g_cur_func;
 ptrdiff_t g_mem_base;
 double g_st[8]; int64_t g_st_i64[8]; int g_fp_top; uint16_t g_fpu_cw;
+uint16_t g_fpu_sw, g_fpu_tw=0xffff; unsigned g_fpu_top_bias;
 uint16_t g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;
 uint64_t g_mm[8]; xmm_t g_xmm[8]; uint32_t g_mxcsr;
 uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
@@ -50,7 +51,7 @@ int void_renderer_native_enabled(void) { return native_enabled; }
 typedef struct {
     uint32_t regs[8], flags[4], mxcsr, current, backedges;
     xmm_t xmm[8]; uint64_t mm[8]; double st[8]; int64_t shadow[8];
-    int top, comparison; uint16_t cw;
+    int top, comparison; uint16_t cw, sw, tw; unsigned top_bias;
 } snapshot;
 
 static snapshot state(void) {
@@ -62,6 +63,7 @@ static snapshot state(void) {
     memcpy(s.st,g_st,sizeof g_st); memcpy(s.shadow,g_st_i64,sizeof g_st_i64);
     s.top=g_fp_top; s.cw=g_fpu_cw; s.mxcsr=g_mxcsr; s.current=g_cur_func;
     s.backedges=g_backedges; s.comparison=void_fpu_cmp;
+    s.sw=g_fpu_sw; s.tw=g_fpu_tw; s.top_bias=g_fpu_top_bias;
     return s;
 }
 
@@ -73,6 +75,7 @@ static void restore(snapshot s) {
     memcpy(g_st,s.st,sizeof g_st); memcpy(g_st_i64,s.shadow,sizeof g_st_i64);
     g_fp_top=s.top; g_fpu_cw=s.cw; g_mxcsr=s.mxcsr; g_cur_func=s.current;
     g_backedges=s.backedges; void_fpu_cmp=s.comparison;
+    g_fpu_sw=s.sw; g_fpu_tw=s.tw; g_fpu_top_bias=s.top_bias;
 }
 
 static snapshot observed_yields[64], wanted_yields[64];

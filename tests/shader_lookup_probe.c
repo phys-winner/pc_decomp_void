@@ -6,8 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* bundle_disabled() probes for a POSIX no-bundle marker; none exists here, so
- * the packaged cache stays in play, as these cases expect. */
+/* The packaged shader cache and shader pack are not shader answers. Profile
+ * .bin/.err files still are. void_shaderlib_native is stubbed off, so a profile
+ * answer is returned unchanged. */
 #define F_OK 0
 #define access _access
 static void void_log(const char *fmt, ...) { (void)fmt; }
@@ -40,9 +41,11 @@ static uint32_t make_buffer(const void *bytes, uint32_t size)
     return 1;
 }
 static unsigned cache_file_probes;
+static int saw_packaged_read;
 static char *read_all(const char *path, size_t *size)
 {
     ++cache_file_probes;
+    if (strstr(path, "packaged") || strstr(path, "shaderpack")) saw_packaged_read = 1;
     FILE *file = fopen(path, "rb");
     if (!file) return NULL;
     assert(!fseek(file, 0, SEEK_END));
@@ -56,12 +59,27 @@ static char *read_all(const char *path, size_t *size)
     return bytes;
 }
 
-/* The APK's pregenerated pack (assets/shaderpack.bin) is consulted last; these
- * cases have none. */
+/* Still compiled into d3dx9.c. cache_answer does not call it. */
 static int shader_pack_answer(uint64_t h, uint32_t *out, uint32_t *hr, int binary)
 {
     (void)h; (void)out; (void)hr; (void)binary;
     return 0;
+}
+
+#include "void_shaderlib.h"
+int void_shaderlib_native(void) { return 0; }
+int void_shader_token_ok(const void *code, uint32_t size) { (void)code; (void)size; return 0; }
+int void_shaderlib_find_bytecode(const void *bytecode, uint32_t size, void_shader_view *out)
+{
+    (void)bytecode; (void)size; if (out) memset(out, 0, sizeof *out); return 0;
+}
+void void_shader_token_write(uint8_t out[32], uint64_t material, uint32_t program, int stage)
+{
+    (void)out; (void)material; (void)program; (void)stage;
+}
+uint64_t void_shader_bytecode_key(const void *bytecode, uint32_t size)
+{
+    (void)bytecode; (void)size; return 0;
 }
 
 #include "cache-answer.h"
@@ -108,37 +126,26 @@ int main(int argc, char **argv)
     assert(!_mkdir(packaged));
 
     expect(0, 0, NULL);
-    assert(cache_file_probes == 2); /* One .bin and one .err, without repeating .bin. */
+    assert(cache_file_probes == 2); /* Profile .bin then profile .err. The packaged dir is not opened. */
     put(packaged, "bin", "packaged-bytecode");
-    expect(0, 0, NULL); /* CLI never reads an Android cache implicitly. */
     void_d3dx_set_packaged_cache_dir(packaged);
-    expect(1, 0, "packaged-bytecode");
-    erase(packaged, "bin");
-    put(packaged, "err", "hr=8876086c\npackaged-error");
-    unsigned previous_probes = cache_file_probes;
-    expect(-1, 0x8876086cu, "packaged-error");
-    assert(cache_file_probes - previous_probes == 4); /* Profile/bundle .bin, then profile/bundle .err. */
+    expect(0, 0, NULL);
     put(profile_cache, "bin", "profile-bytecode");
     expect(1, 0, "profile-bytecode");
     erase(profile_cache, "bin");
     put(profile_cache, "err", "hr=80004005\nprofile-error");
-    erase(packaged, "err");
+    expect(-1, 0x80004005u, "profile-error");
+    put(packaged, "err", "hr=8876086c\npackaged-error");
     put(packaged, "bin", "packaged-bytecode");
-    expect(1, 0, "packaged-bytecode"); /* Corrected APK bytecode supersedes stale profile failure. */
-    put(profile_cache, "bin", "");
-    expect(1, 0, "packaged-bytecode"); /* Incomplete outputs must not count as bytecode. */
-    erase(profile_cache, "bin");
-    put(profile_cache, "bin", "profile-bytecode");
-    expect(1, 0, "profile-bytecode"); /* Existing profile .bin precedes profile .err. */
-    erase(profile_cache, "bin");
+    expect(-1, 0x80004005u, "profile-error"); /* A packaged success does not hide a profile error. */
     erase(profile_cache, "err");
-    void_d3dx_set_packaged_cache_dir(NULL);
+    put(profile_cache, "bin", "profile-bytecode");
+    expect(1, 0, "profile-bytecode");
+    erase(profile_cache, "bin");
     expect(0, 0, NULL);
-    void_d3dx_set_packaged_cache_dir(packaged);
     snprintf(profile_dir, sizeof profile_dir, "%s/another-profile", argv[1]);
-    expect(1, 0, "packaged-bytecode"); /* All profiles share one private APK copy. */
-    erase(packaged, "bin");
-    expect(0, 0, NULL);
+    expect(0, 0, NULL); /* Another profile does not inherit the packaged bytes. */
+    snprintf(profile_dir, sizeof profile_dir, "%s/profile", argv[1]);
     put(packaged, "bin", "");
     put(packaged, "err", "");
     expect(0, 0, NULL);
@@ -156,23 +163,29 @@ int main(int argc, char **argv)
     void_d3dx_shader_failure(789, 0); assert(void_d3dx_missing_shader() == 0);
     uint32_t valid[] = {0xffff0300, 0x0000ffff};
     uint32_t truncated[] = {0xffff0300, 0};
+    uint32_t token[] = {0x4B545356u, 0x0005FFFEu, 0x31745376u, 0, 0, 0, 0xffffffffu, 0x0000ffffu};
     assert(cache_bytecode_valid((const char *)valid, sizeof valid));
     assert(!cache_bytecode_valid((const char *)valid, sizeof valid - 1));
     assert(!cache_bytecode_valid((const char *)truncated, sizeof truncated));
     assert(!cache_bytecode_valid("corrupt!", 8));
+    assert(!cache_bytecode_valid((const char *)token, sizeof token));
     put_binary(packaged, valid, sizeof valid);
     snprintf(profile_dir, sizeof profile_dir, "%s/profile", argv[1]);
     put_binary(profile_cache, truncated, sizeof truncated);
     uint32_t out = 0, hr = 0;
-    assert(cache_answer(1, &out, &hr, 1) == 1 && out == 1 && !memcmp(result_data, valid, sizeof valid));
-    erase(packaged, "bin");
     assert(cache_answer(1, &out, &hr, 1) == 0);
+    erase(profile_cache, "bin");
+    put_binary(profile_cache, valid, sizeof valid);
+    assert(cache_answer(1, &out, &hr, 1) == 1 && out == 1 && !memcmp(result_data, valid, sizeof valid));
+    erase(profile_cache, "bin");
+    assert(cache_answer(1, &out, &hr, 1) == 0);
+    assert(!saw_packaged_read);
     d3d_shader vs = {(uint8_t *)valid, sizeof valid}, ps = {(uint8_t *)truncated, sizeof truncated};
     shader_draw_result(&vs, &ps, 1);
     uint64_t failed = void_d3dx_missing_shader(); assert(failed != 0);
     shader_draw_result(&vs, NULL, 0); assert(void_d3dx_missing_shader() == failed);
     shader_draw_result(&vs, &ps, 1); assert(void_d3dx_missing_shader() == failed);
     shader_draw_result(&vs, &ps, 0); assert(void_d3dx_missing_shader() == 0);
-    puts("PASS: profile/private cache precedence, bytecode/errors, CLI isolation, shared profiles, exact counters");
+    puts("PASS: profile cache only, packaged cache ignored, tokens are not SM bytecode");
     return 0;
 }

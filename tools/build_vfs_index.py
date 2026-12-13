@@ -50,9 +50,6 @@ def main():
     args = parser.parse_args()
     game = args.game or Path(json.loads((ROOT / "port.json").read_text())["game_directory"])
     data = game / "data"
-    if not data.is_dir() or not any(data.glob("*.vfs")):
-        parser.error("game directory must contain data/*.vfs")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
     previous = json.loads(args.out.read_text()) if args.out.exists() else None
     if args.old and previous:
         shutil.copyfile(args.out, args.old)

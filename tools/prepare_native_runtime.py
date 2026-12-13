@@ -13,12 +13,12 @@ VENDOR_SHA256 = 'b1b5008f75b6d1174ae9727566ca4d1c1796a6f45c3c030e0bd3c5ecf0a751b
 SOURCE = ROOT / 'reference/pcrecomp/runtime/native32/native32.c'
 OUTPUT = ROOT / 'generated/native-runtime/native32.c'
 PATCHES = (
-    (b'    double   st[8];', b'\n    int64_t  st_i64[8];\n    int      fpu_cmp;'),
+    (b'    double   st[8];', b'\n    int64_t  st_i64[8];\n    int      fpu_cmp;\n    uint16_t fpu_sw, fpu_tw;\n    unsigned fpu_top_bias;'),
     (b'    memcpy(r->st, g_st, sizeof g_st); r->fp_top = g_fp_top; r->fpu_cw = g_fpu_cw;',
-     b'\n    memcpy(r->st_i64, g_st_i64, sizeof g_st_i64);\n    r->fpu_cmp = void_fpu_cmp;'),
+     b'\n    memcpy(r->st_i64, g_st_i64, sizeof g_st_i64);\n    r->fpu_cmp = void_fpu_cmp;\n    r->fpu_sw=g_fpu_sw; r->fpu_tw=g_fpu_tw; r->fpu_top_bias=g_fpu_top_bias;'),
     (b'    memcpy(g_st, r->st, sizeof g_st); g_fp_top = r->fp_top; g_fpu_cw = r->fpu_cw;',
-     b'\n    memcpy(g_st_i64, r->st_i64, sizeof g_st_i64);\n    void_fpu_cmp = r->fpu_cmp;'),
-    (b'        m->r.fpu_cw = 0x027F;', b'\n        m->r.fpu_cmp = 1;'),
+     b'\n    memcpy(g_st_i64, r->st_i64, sizeof g_st_i64);\n    void_fpu_cmp = r->fpu_cmp;\n    g_fpu_sw=r->fpu_sw; g_fpu_tw=r->fpu_tw; g_fpu_top_bias=r->fpu_top_bias;'),
+    (b'        m->r.fpu_cw = 0x027F;', b'\n        m->r.fpu_cmp = 1;\n        m->r.fpu_tw = 0xffff;'),
 )
 
 
@@ -75,7 +75,7 @@ def prepare(output=OUTPUT, check=False):
                'changes': ['regs_t.st_i64[8]', 'regs_save exact-int64 copy',
                            'regs_load exact-int64 copy', 'regs_t.fpu_cmp',
                            'regs_save/load shared-condition copy',
-                           'new-thread clear conditions'], 'vendor_unchanged': True}
+                           'new-thread clear conditions', 'LF-a SW/TW/TOP context'], 'vendor_unchanged': True}
     receipt_path = output.with_name('runtime-receipt.json')
     if check:
         if output.read_bytes() != private or json.loads(receipt_path.read_text()) != receipt:

@@ -35,7 +35,11 @@ static unsigned command_first, command_count;
 static _Atomic uint64_t cancel_until;
 static _Atomic int find_console;
 static _Atomic int harvest_blocked;
-
+/* /go is registered by world.bin, which the title menu has not loaded.
+ * The menu render watches PortBootGo, starts the original new game, then
+ * says port_world_ready. Until that arrives, /go is held and reissued. */
+static int boot_location = -1;
+static int world_commands_live;
 void void_touch_harvest_begin(void) { atomic_store(&harvest_blocked, 0); }
 void void_touch_harvest_stop(void) { atomic_store(&harvest_blocked, 1); }
 int void_touch_harvest_blocked(void) { return atomic_load(&harvest_blocked); }
@@ -173,6 +177,17 @@ void sub_1017E0F0(void)
         g_eax = 0; g_esp += 8;
     } else if (text && !strcmp(text, "port_ready")) {
         g_eax = 0; g_esp += 8;
+    } else if (text && !strcmp(text, "port_world_ready")) {
+        int location = boot_location;
+        world_commands_live = 1;
+        boot_location = -1;
+        void_log("[boot] world ready");
+        if (location >= 0) {
+            char go[32];
+            snprintf(go, sizeof go, "/go %d", location);
+            void_touch_console(go);
+        }
+        g_eax = 0; g_esp += 8;
     } else if (text && !strcmp(text, "port_journal_video")) {
         void_hud_draw(HUD_VIDEO | HUD_JOURNAL_VIDEO);
         g_eax = 0; g_esp += 8;
@@ -249,6 +264,23 @@ void sub_1017E0F0(void)
     free(text);
 }
 
+static int command_is_go(const char *command, int *location)
+{
+    const char *p = command;
+    if (*p == '/') ++p;
+    if (strncmp(p, "go", 2) != 0 || (p[2] != ' ' && p[2] != '\t')) return 0;
+    for (p += 2; *p == ' ' || *p == '\t'; ++p) {}
+    if (*p < '0' || *p > '9') return 0;
+    int n = 0;
+    for (; *p >= '0' && *p <= '9'; ++p) {
+        if (n > 10000) return 0;
+        n = n * 10 + (*p - '0');
+    }
+    if (*p) return 0;
+    *location = n;
+    return 1;
+}
+
 static void execute_command(uint32_t console, const char *command)
 {
     uint32_t wide = void_galloc(2 * (uint32_t)(strlen(command) + 1));
@@ -307,7 +339,15 @@ void void_touch_commands_pump(void)
         snprintf(option, sizeof option, "setting PortVeinBrightness %d", (int)lroundf(veins * 100));
         execute_command(console, option);
     }
-    if (have) execute_command(console, next);
+    if (have) {
+        int location = 0;
+        if (!world_commands_live && command_is_go(next, &location)) {
+            boot_location = location;
+            snprintf(next, sizeof next, "setting PortBootGo %d", location);
+            void_log("[boot] location %d waits for the world", location);
+        }
+        execute_command(console, next);
+    }
     void_regs_load(&saved);
 }
 

@@ -11,7 +11,7 @@ int void_sound_event_for_size(uint32_t bytes);
 void void_sound_event_played(int event);
 /* How many times each event has played since the start. */
 void void_sound_events(uint32_t out[SOUND_EVENTS]);
-/* How many buffers of the event are playing now (dsound.c). */
+/* How many native voices of the event are playing now (sound_platform.c). */
 int void_sound_event_playing(int event);
 /* Testing the layer's vibration (script.c "sound"): playing < 0 counts the
  * event once, as if its sound started; otherwise that many buffers of it

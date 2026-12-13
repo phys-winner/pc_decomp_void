@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -53,6 +54,17 @@ def main():
     helpers='\n'.join(re.search(r'^static inline '+result+' '+name+r'\([^)]*\) \{.*?^\}',
         upstream,re.M|re.S)[0].replace(name,renamed,1)
         for result,name,renamed in (('void','fp_push_impl','oracle_fp_push'),('double','fp_pop_impl','oracle_fp_pop')))
+    # Keep the independent original numerical operations, with the three CPU-
+    # verified physical-register fixes: pop retains bits; push/pop update one tag.
+    helpers=helpers.replace('double val = st[0];','double val = st[0]; int64_t popped_shadow = g_st_i64[0];\n'
+                            '    unsigned empty=((g_fpu_tw>>(2*((g_fpu_top_bias-(unsigned)*top)&7)))&3)==3;\n'
+                            '    g_fpu_tw |= 3u << (2*((g_fpu_top_bias-(unsigned)*top)&7));')
+    helpers=helpers.replace('st[7] = 0.0;','st[7] = val;').replace('g_st_i64[7] = 0;','g_st_i64[7] = popped_shadow;')
+    helpers=helpers.replace('(*top)++;','(*top)++;\n    lift32_clear_c1();\n'
+                            '    unsigned p=(g_fpu_top_bias-(unsigned)*top)&7;\n'
+                            '    if(((g_fpu_tw>>(2*p))&3)!=3){--*top;g_fpu_top_bias=(g_fpu_top_bias-1)&7;}\n'
+                            '    g_fpu_tw &= ~(3u << (2*p));')
+    helpers=helpers.replace('(*top)--;','(*top)--;\n    if(empty){++*top;g_fpu_top_bias=(g_fpu_top_bias+1)&7;}')
     oracle_prefix=helpers+'''\n#undef fp_push
 #undef fp_pop
 #define fp_push(v) oracle_fp_push(_st, &_fp_top, (v))
@@ -77,6 +89,7 @@ def main():
         header,flags=re.M)
     assert count==1
     (out/'runtime-fixture.h').write_text(header,encoding='utf-8')
+    shutil.copyfile(ROOT/'android/runtime/instruction_math.h',out/'instruction_math.h')
     driver=(ROOT/'tests/local_fpu_probe.c').read_text(encoding='utf-8')
     _,env,_=compiler_environment()
     env['LIB']=env['LIB'].replace('\\x86','\\x64')
@@ -108,7 +121,7 @@ def main():
         results.append(dict(local_registers=local,local_sse=sse,plain_memory=plain,output=checked.stdout.strip()))
     assert hashes=={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     (out/'result.json').write_text(json.dumps(dict(status='PASS',source_hashes=hashes,results=results,
-        oracle='exact emitted bodies with pinned original global x87 helpers; same preexisting SSE pass when enabled',original_pe_executed=False,
+        oracle='exact emitted bodies with original numerical helpers plus CPU-verified physical payload/tag semantics; same preexisting SSE pass when enabled',original_pe_executed=False,
         fixture_adaptations=['architecture guard','unused ARM RDTSC omitted','bounded guest address mapping']),indent=2),encoding='utf-8')
 
 

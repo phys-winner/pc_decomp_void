@@ -1,9 +1,80 @@
-/* The GL side of Direct3D 9: EGL, render targets, state, draws, blits, present. */
+/* Headless GLES entries for a Windows probe. The device draw is the #else. */
 #define _GNU_SOURCE
+#include "d3d9_draw.h"
+
+static uint32_t gl_recorded_draws;
+static uint32_t gl_recorded_presents;
+
+uint32_t d3d_gl_draw_total(void) { return gl_recorded_draws; }
+uint32_t d3d_gl_present_total(void) { return gl_recorded_presents; }
+
+static void note_gl_draw(void) { ++gl_recorded_draws; }
+static void note_gl_present(void) { ++gl_recorded_presents; }
+
+#if !defined(__ANDROID__)
+/* This host has no EGL. The probe links these symbols from this file.
+ * A draw is recorded and returns success. The __ANDROID__ body calls GL. */
+int void_shader_warming;
+/* The renderer failure policy of the app (android_main.c): the probe has no launcher. */
+void void_renderer_presented(void) {}
+void void_renderer_qa_frame(void) {}
+
+#ifdef VOID_DRAW_PROBE
+#include "d3d9_probe_frames.h"
+#endif
+
+int d3d_gl_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex, uint32_t vertex_count,
+    uint32_t prim_count, int indexed, uint32_t base_vertex, uint32_t start_index, uint32_t min_index,
+    const void *up_vertices, uint32_t up_stride, const void *up_indices, int up_index32)
+{
+    (void)d; (void)primitive; (void)start_vertex; (void)vertex_count; (void)prim_count; (void)indexed;
+    (void)base_vertex; (void)start_index; (void)min_index; (void)up_vertices; (void)up_stride;
+    (void)up_indices; (void)up_index32;
+    if (void_shader_warming) return 1;
+#ifdef VOID_DRAW_PROBE
+    if (vertex_count && !d3d_probe_gles_draw(vertex_count)) return 0;
+#endif
+    note_gl_draw();
+    return 1;
+}
+
+void d3d_gl_present(d3d_device *dev)
+{
+    (void)dev;
+    if (void_shader_warming) return;
+    note_gl_present();
+}
+
+void d3d_gl_clear(d3d_device *d, uint32_t count, uint32_t rects, uint32_t flags, uint32_t color,
+    float z, uint32_t stencil)
+{
+    (void)d; (void)count; (void)rects; (void)flags; (void)color; (void)z; (void)stencil;
+}
+
+void d3d_gl_blit(d3d_surface *src, const uint32_t *sr, d3d_surface *dst, const uint32_t *dr,
+    uint32_t filter)
+{
+    (void)src; (void)sr; (void)dst; (void)dr; (void)filter;
+}
+
+void d3d_gl_fill(d3d_surface *dst, const uint32_t *rect, uint32_t color)
+{
+    (void)dst; (void)rect; (void)color;
+}
+
+void d3d_note_vulkan_frame(uint32_t draws) { (void)draws; }
+#else
+/* The GL side of Direct3D 9: EGL, render targets, state, draws, blits, present. */
 #include "d3d9_internal.h"
+#include "d3d9_ff.h"
 #include "hud.h"
 #include "shader_warm.h"
+#include "void_draw.h"
+#if defined(__ANDROID__)
+#include "void_vk.h"
+#endif
 #include <time.h>
+#include <string.h>
 #include <stdatomic.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -40,6 +111,19 @@ __attribute__((weak)) void *void_android_window(void) { return NULL; }
 __attribute__((weak)) void void_android_frame_presented(void) {}
 __attribute__((weak)) void *void_android_window_current(uint32_t *serial, int wait) { (void)wait; *serial = 0; return NULL; }
 __attribute__((weak)) void void_android_window_ack(uint32_t serial) { (void)serial; }
+/* The renderer failure policy (android_main.c): the app records the failure and ends the game there; the shell
+ * build has no launcher, so these return and the caller fails as before. */
+__attribute__((weak)) void void_renderer_failed(const char *reason, int device_lost) { (void)reason; (void)device_lost; }
+__attribute__((weak)) void void_renderer_presented(void) {}
+__attribute__((weak)) void void_renderer_qa_start(void) {}
+__attribute__((weak)) void void_renderer_qa_frame(void) {}
+
+static void gl_start_failed(const char *what, EGLint error)
+{
+    char reason[160];
+    snprintf(reason, sizeof reason, "%s: EGL error 0x%04X", what, (unsigned)error);
+    void_renderer_failed(reason, 0);
+}
 
 /* The window surface follows the activity's (android_main.c): the context
  * stays current on a 1x1 pbuffer while there is none. */
@@ -59,6 +143,11 @@ static uint32_t period_logged;   /* the still menu's frame period last logged (0
  * other is paced by the clock, the swap then meeting the next refresh. */
 static _Atomic uint32_t frame_limit_hz, display_refresh_mhz;
 static int swap_interval_set = 1;   /* the window surface's swap interval */
+double void_adpf_frame_limit(void) {
+    uint32_t hz = atomic_load(&frame_limit_hz);
+    double refresh = atomic_load(&display_refresh_mhz) / 1000.0;
+    return hz ? hz : refresh;
+}
 void d3d_gl_set_frame_limit(uint32_t hz) { atomic_store(&frame_limit_hz, hz); }
 void d3d_gl_set_display_refresh(float hz) { atomic_store(&display_refresh_mhz, hz > 0 ? (uint32_t)(hz * 1000.0f) : 0u); }
 
@@ -109,10 +198,35 @@ static void follow_window(void)
 
 int d3d_gl_init(void)
 {
+    void_renderer_qa_start();
+#if defined(__ANDROID__)
+    if (void_draw_is_vulkan()) {
+        const void_vk_caps_t *vk = void_vk_caps();
+        if (!vk) return 0;
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(void_vk_gpu(), &props);
+        d3d_gl_limits.max_texture = props.limits.maxImageDimension2D;
+        d3d_gl_limits.max_3d_texture = props.limits.maxImageDimension3D;
+        d3d_gl_limits.max_draw_buffers = props.limits.maxColorAttachments;
+        d3d_gl_limits.max_anisotropy = vk->max_anisotropy;
+        d3d_gl_caps.s3tc = vk->bc;
+        d3d_gl_caps.etc2 = vk->etc2;
+        d3d_gl_caps.astc = vk->astc;
+        void_log("[d3d9] Vulkan owns the render resources (%s); ETC2 %d, ASTC %d, BC %d",
+            vk->device, vk->etc2, vk->astc, vk->bc);
+        return 1;
+    }
+#endif
     if (egl_context != EGL_NO_CONTEXT) return 1;
     egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (!eglInitialize(egl_display, NULL, NULL)) { void_log("[gl] eglInitialize failed %04X", eglGetError()); return 0; }
-    void *window = void_android_window_current(&egl_window_serial, 1);   /* NULL in the shell build */
+    if (egl_display == EGL_NO_DISPLAY) { void_log("[gl] no EGL display"); gl_start_failed("eglGetDisplay", eglGetError()); return 0; }
+    if (!eglInitialize(egl_display, NULL, NULL)) {
+        EGLint error = eglGetError();
+        void_log("[gl] eglInitialize failed %04X", error);
+        gl_start_failed("eglInitialize", error);
+        return 0;
+    }
+    void *window = void_android_window_current(&egl_window_serial, 1);
     window_mode = window != NULL;
     const EGLint attrs[] = {
         EGL_SURFACE_TYPE, window_mode ? EGL_WINDOW_BIT | EGL_PBUFFER_BIT : EGL_PBUFFER_BIT,
@@ -121,11 +235,20 @@ int d3d_gl_init(void)
         EGL_DEPTH_SIZE, 0, EGL_STENCIL_SIZE, 0, EGL_NONE };
     EGLConfig config;
     EGLint n = 0;
-    if (!eglChooseConfig(egl_display, attrs, &config, 1, &n) || !n) { void_log("[gl] no EGL config"); return 0; }
+    if (!eglChooseConfig(egl_display, attrs, &config, 1, &n) || !n) {
+        void_log("[gl] no EGL config");
+        gl_start_failed("eglChooseConfig: no RGBA8888 OpenGL ES 3 config", eglGetError());
+        return 0;
+    }
     egl_config = config;
     const EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 2, EGL_NONE };
     egl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, ctx_attrs);
-    if (egl_context == EGL_NO_CONTEXT) { void_log("[gl] eglCreateContext failed %04X", eglGetError()); return 0; }
+    if (egl_context == EGL_NO_CONTEXT) {
+        EGLint error = eglGetError();
+        void_log("[gl] eglCreateContext failed %04X", error);
+        gl_start_failed("eglCreateContext (OpenGL ES 3.2)", error);
+        return 0;
+    }
     const EGLint pb[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
     if (window_mode) {
         egl_surface = eglCreateWindowSurface(egl_display, config, (EGLNativeWindowType)window, NULL);
@@ -134,7 +257,10 @@ int d3d_gl_init(void)
         egl_surface = eglCreatePbufferSurface(egl_display, config, pb);
     }
     if (egl_surface == EGL_NO_SURFACE || !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
-        void_log("[gl] EGL surface/current failed %04X", eglGetError());
+        EGLint error = eglGetError();
+        void_log("[gl] EGL surface/current failed %04X", error);
+        gl_start_failed(egl_surface == EGL_NO_SURFACE ? (window_mode ? "eglCreateWindowSurface" : "eglCreatePbufferSurface")
+            : "eglMakeCurrent", error);
         return 0;
     }
     if (window_mode) eglSwapInterval(egl_display, 1);
@@ -166,6 +292,7 @@ int d3d_gl_init(void)
     }
     const char *no_s3tc = getenv("VOID_NO_S3TC");
     d3d_gl_caps.s3tc = dxt1 && dxt3 && dxt5 && !(no_s3tc && *no_s3tc == '1');
+    d3d_gl_caps.etc2 = 1;   /* GLES 3.0 core */
     void_log("[gl] block textures: DXT %s, ASTC %s, ETC2 yes, anisotropy %g", d3d_gl_caps.s3tc ? "sampled as they are" : "decoded",
         d3d_gl_caps.astc ? "yes" : "no", d3d_gl_limits.max_anisotropy);
     const char *dump = getenv("VOID_DUMP_FRAMES");
@@ -252,6 +379,24 @@ static int camera_taken;
 static float camera_w[4];
 void d3d_request_camera_log(int frames) { camera_frames = frames; }
 
+/* Live "census": one settled frame as a line per draw. No readback and no
+ * bitmap, so it can be compared between editions without stalling the GPU. */
+static uint32_t census_frame = 0xFFFFFFFFu;
+static uint32_t census_draws;
+static uint32_t census_seen[256];
+static int census_seen_n;
+
+static int censusing(d3d_device *d) { return d->frame == census_frame; }
+
+void d3d_request_census(void)
+{
+    if (!g_d3d_device) { void_log("[census] no device"); return; }
+    census_frame = g_d3d_device->frame + 1;
+    census_draws = 0;
+    census_seen_n = 0;
+    void_log("[census] armed for frame %u", census_frame);
+}
+
 static uint32_t shader_tag(const void *shader)
 {
     if (!shader) return 0;
@@ -259,6 +404,18 @@ static uint32_t shader_tag(const void *shader)
     uint32_t h = 2166136261u;
     for (uint32_t i = 0; i < sh->size; ++i) h = (h ^ sh->bytecode[i]) * 16777619u;
     return h;
+}
+
+static void census_note_ps(const d3d_shader *ps)
+{
+    uint32_t tag = shader_tag(ps);
+    for (int i = 0; i < census_seen_n; ++i) if (census_seen[i] == tag) return;
+    if (census_seen_n >= (int)(sizeof census_seen / sizeof census_seen[0])) return;
+    census_seen[census_seen_n++] = tag;
+    const char *source = ps && ps->source ? ps->source : "";
+    void_log("[census] ps %08x bytes %u standin %d fragdata %d loc1 %d fill %d", tag, (unsigned)strlen(source),
+        ps ? ps->stand_in : -1, strstr(source, "gl_FragData") != NULL, strstr(source, "location") != NULL,
+        strstr(source, "void_fill") != NULL);
 }
 
 static void trace_dump(d3d_device *d, d3d_surface *s, const char *why)
@@ -770,6 +927,31 @@ static int draw_rect(d3d_device *d, const void *up_vertices, uint32_t up_stride,
     return 1;
 }
 
+int d3d_hud_draw_state(d3d_device *d, const d3d_shader *ps, uint32_t samplers, const void *up_vertices,
+    uint32_t up_stride, uint32_t start_vertex, uint32_t vertex_count, int indexed)
+{
+    uint32_t hud = ps ? ps->hud_tag : 0, slot = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+        const d3d_texture *t = (const d3d_texture *)d->st.textures[i];
+        if (!(samplers & (1u << i)) || !t) continue;
+        hud |= t->hud_tag;
+        if (t->hud_slot) slot = t->hud_slot;
+    }
+    if (hud) void_hud_draw(hud);
+    if (slot) {
+        float rect[4] = {0};
+        draw_rect(d, up_vertices, up_stride, start_vertex, vertex_count, indexed, rect);
+        void_hud_slot_draw(slot, &d->st.ps_f[0][0], &d->st.vs_f[0][0], rect);
+        if (tracing(d)) {
+            const float *p = &d->st.ps_f[0][0];
+            void_log("[trace]   hud slot %u: ps c0 (%g %g %g %g) c1 (%g %g %g %g) c2 (%g %g %g %g) c3 (%g %g %g %g) "
+                "c4 (%g %g %g %g) c5 (%g %g %g %g)", slot, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15], p[16], p[17], p[18], p[19], p[20], p[21], p[22], p[23]);
+        }
+    }
+    return (hud & void_hud_hidden()) || ((hud & (HUD_CURSOR | HUD_CURSOR_LYMPHA)) && void_hud_cursor_hidden());
+}
+
 /* Whether every texture coordinate a 2D draw gives its vertices (the float
  * TEXCOORD sets) lies within the texture, [0, 1] give or take a rounding:
  * its pictures are whole textures or parts of them, not tiled across the
@@ -949,6 +1131,7 @@ int d3d_gl_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex, uint32
 #endif
     (void)prim_count; (void)min_index;
     ++draw_calls;
+    note_gl_draw();
     d3d_shader *vs = (d3d_shader *)d->st.vs, *ps = (d3d_shader *)d->st.ps;
     /* POSITIONT vertices are already transformed: D3D9 runs no vertex shader
      * for them (Wine: use_vs() is false for a position_transformed
@@ -963,6 +1146,7 @@ int d3d_gl_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex, uint32
     }
     d3d_gl_bind_targets(d);
     d3d_gl_apply_state(d);
+    d3d_ff_clear_library_pixel();
     int attr_count;
     const int *attr_usage, *attr_index, *ps_types, *vs_types;
     uint32_t ps_samplers, vs_samplers;
@@ -987,7 +1171,6 @@ int d3d_gl_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex, uint32
         for (int i = 0; i < 4; ++i) camera_w[i] = d->st.vs_f[i][3];   /* the last 3D draw that moves with the camera */
         camera_taken = 1;
     }
-    uint32_t hud = ps ? ps->hud_tag : 0, hud_slot = 0;
     /* The interface (pre-transformed images, text) drawn larger than its
      * pixels: magnified smoothly rather than in blocks. */
     int smooth = 0;
@@ -1006,29 +1189,52 @@ int d3d_gl_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex, uint32
                                        start_index, up_indices, up_index32))
             keep_edges = direct;
     }
-    for (int s = 0; s < 16; ++s) {
-        if (!(ps_samplers & (1u << s))) continue;
-        bind_texture(d, s, (GLuint)s, smooth, (keep_edges >> s) & 1);
-        if (d->st.textures[s]) {
-            hud |= ((d3d_texture *)d->st.textures[s])->hud_tag;
-            if (((d3d_texture *)d->st.textures[s])->hud_slot) hud_slot = ((d3d_texture *)d->st.textures[s])->hud_slot;
+    if (d3d_ff_library_pixel()) {
+        /* The library fragment references tex2d0..7 and texcube0..7 on units
+         * 0..7 and 8..15. The unused type gets a 1x1 stand-in. */
+        static GLuint dummy_2d, dummy_cube;
+        uint32_t stages = 0, cubes = 0;
+        d3d_ff_library_samplers(&stages, &cubes);
+        if (!dummy_2d) {
+            uint8_t px[4] = { 0, 0, 0, 255 };
+            glGenTextures(1, &dummy_2d);
+            activate_unit(31);
+            glBindTexture(GL_TEXTURE_2D, dummy_2d);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glGenTextures(1, &dummy_cube);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, dummy_cube);
+            for (int face = 0; face < 6; ++face)
+                glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        for (int s = 0; s < 8; ++s) {
+            int used = (uint32_t)s < stages;
+            int cube = used && (cubes & (1u << s));
+            if (used && !cube) bind_texture(d, s, (GLuint)s, smooth, (keep_edges >> s) & 1);
+            else {
+                activate_unit((GLuint)s);
+                glBindTexture(GL_TEXTURE_2D, dummy_2d);
+                unit_tex[s] = dummy_2d;
+                unit_target[s] = GL_TEXTURE_2D;
+            }
+            if (used && cube) bind_texture(d, s, (GLuint)(s + 8), smooth, 0);
+            else {
+                activate_unit((GLuint)(s + 8));
+                glBindTexture(GL_TEXTURE_CUBE_MAP, dummy_cube);
+                unit_tex[s + 8] = dummy_cube;
+                unit_target[s + 8] = GL_TEXTURE_CUBE_MAP;
+            }
+        }
+    } else {
+        for (int s = 0; s < 16; ++s) {
+            if (!(ps_samplers & (1u << s))) continue;
+            bind_texture(d, s, (GLuint)s, smooth, (keep_edges >> s) & 1);
         }
     }
-    if (hud) void_hud_draw(hud);
-    if (hud_slot) {
-        float rect[4] = { 0, 0, 0, 0 };
-        draw_rect(d, up_vertices, up_stride, start_vertex, vertex_count, indexed, rect);
-        void_hud_slot_draw(hud_slot, &d->st.ps_f[0][0], &d->st.vs_f[0][0], rect);
-        if (tracing(d)) {
-            const float *p = &d->st.ps_f[0][0];
-            void_log("[trace]   hud slot %u: ps c0 (%g %g %g %g) c1 (%g %g %g %g) c2 (%g %g %g %g) c3 (%g %g %g %g) "
-                "c4 (%g %g %g %g) c5 (%g %g %g %g)", hud_slot, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
-                p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15], p[16], p[17], p[18], p[19], p[20], p[21], p[22], p[23]);
-        }
-    }
-    if (hud & void_hud_hidden()) return 1;
-    /* The touch layer may hide the game's cursor: a finger needs none. */
-    if ((hud & (HUD_CURSOR | HUD_CURSOR_LYMPHA)) && void_hud_cursor_hidden()) return 1;
+    if (d3d_hud_draw_state(d, ps, ps_samplers, up_vertices, up_stride, start_vertex, vertex_count, indexed)) return 1;
     for (int s = 0; s < 4; ++s) if (vs_samplers & (1u << s)) bind_texture(d, 16 + s, (GLuint)(16 + s), 0, 0);
     /* UP data */
     uint32_t up_bytes = 0, up_ring_at = 0;
@@ -1157,6 +1363,46 @@ int d3d_gl_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex, uint32
             g_icall_from[ck], primitive, vertex_count, indexed ? " indexed" : "", shader_tag(vs), shader_tag(ps), (!vs && !ps) ? " (ff)" : "",
             d->st.rs[27], d->st.rs[19], d->st.rs[20], d->st.rs[7], d->st.rs[14], d->st.rs[23], d->st.rs[22], d->st.rs[168],
             d->st.viewport[0], d->st.viewport[1], d->st.viewport[2], d->st.viewport[3], tex);
+    }
+    if (censusing(d) && census_draws < 700) {
+        int nrt = 0;
+        for (int i = 0; i < 4; ++i) {
+            d3d_surface *s = d->rt[i];
+            if (s && s->fmt && s->fmt->internal) nrt = i + 1;
+        }
+        char stex[192];
+        size_t sn = 0;
+        stex[0] = 0;
+        for (int s2 = 0; s2 < 8 && sn + 32 < sizeof stex; ++s2) {
+            d3d_texture *t = (d3d_texture *)d->st.textures[s2];
+            if (t && (ps_samplers & (1u << s2)))
+                sn += (size_t)snprintf(stex + sn, sizeof stex - sn, " s%d=%ux%u/%u/%u", s2, t->width, t->height,
+                    t->format, t->rtype);
+        }
+        const float *pc = &d->st.ps_f[0][0];
+        float cpos[3] = { 0, 0, 0 };
+        const d3d_vertex_element *cpe = find_element(d, 0, 0);
+        if (cpe && cpe->type <= 2) {
+            const uint8_t *cvb = NULL;
+            uint32_t cstride = 0;
+            if (up_vertices && cpe->stream == 0) { cvb = (const uint8_t *)up_vertices; cstride = up_stride; }
+            else if (d->st.streams[cpe->stream]) {
+                d3d_buffer *cb = (d3d_buffer *)d->st.streams[cpe->stream];
+                cvb = (const uint8_t *)GPTR(cb->shadow + d->st.stream_offset[cpe->stream]);
+                cstride = d->st.stream_stride[cpe->stream];
+            }
+            if (cvb) memcpy(cpos, cvb + (size_t)start_vertex * cstride + cpe->offset, 4u * (cpe->type + 1u));
+        }
+        census_note_ps(ps);
+        void_log("[census] d%u rt %ux%u f%u n%d%s p%u n%u vs %08x ps %08x st%d b%u/%u/%u z%u/%u cw%x vp %u,%u %ux%u%s c0 %g %g %g %g pos %g %g %g",
+            census_draws++, d->rt[0] ? d->rt[0]->width : 0, d->rt[0] ? d->rt[0]->height : 0,
+            d->rt[0] ? d->rt[0]->format : 0, nrt, d->rt[0] == d->backbuffer ? " bb" : "", primitive, vertex_count,
+            shader_tag(vs), shader_tag(ps), ps ? ps->stand_in : -1, d->st.rs[27], d->st.rs[19], d->st.rs[20],
+            d->st.rs[7], d->st.rs[14], d->st.rs[168], d->st.viewport[0], d->st.viewport[1], d->st.viewport[2],
+            d->st.viewport[3], stex, pc[0], pc[1], pc[2], pc[3], cpos[0], cpos[1], cpos[2]);
+    } else if (censusing(d) && census_draws == 700) {
+        ++census_draws;
+        void_log("[census] truncated");
     }
     if (tracing(d)) {
         static int textures_traced;
@@ -1437,7 +1683,7 @@ void d3d_gl_blit(d3d_surface *src, const uint32_t *sr, d3d_surface *dst, const u
  * D3D rows, so the rect reads unchanged. Returns 0 if GL cannot read it. */
 int d3d_gl_read_rgba(d3d_surface *s, const uint32_t *r, float *out)
 {
-    if (!s->fmt || s->fmt->depth || !s->fmt->internal) return 0;
+    if (egl_context == EGL_NO_CONTEXT || !s->fmt || s->fmt->depth || !s->fmt->internal) return 0;
     if (!read_fbo) { glGenFramebuffers(1, &read_fbo); glGenFramebuffers(1, &draw_fbo); }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo);
     attach(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, s);
@@ -1551,6 +1797,31 @@ void d3d_gl_dump_frame(d3d_device *dev, const char *path)
     free(px);
 }
 
+int d3d_gl_read_presented(uint8_t **out, uint32_t *width, uint32_t *height)
+{
+    d3d_device *dev = g_d3d_device;
+    if (!out || !dev || !dev->backbuffer) return -1;
+    d3d_surface *bb = dev->backbuffer;
+    uint32_t bw = 0, bh = 0;
+    d3d_surface_gl_size(bb, &bw, &bh);
+    if (!bw || !bh) return -1;
+    uint8_t *px = (uint8_t *)malloc((size_t)bw * bh * 4u);
+    if (!px) return -1;
+    if (!read_fbo) { glGenFramebuffers(1, &read_fbo); glGenFramebuffers(1, &draw_fbo); }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo);
+    attach(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, bb);
+    while (glGetError()) {}
+    glReadPixels(0, 0, (GLsizei)bw, (GLsizei)bh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    int bad = glGetError() != GL_NO_ERROR;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    dev->fbo_dirty = 1;
+    if (bad) { free(px); return -1; }
+    *out = px;
+    if (width) *width = bw;
+    if (height) *height = bh;
+    return 0;
+}
+
 static volatile int dump_requested;
 
 /* Dump the next presented frame (scripted "shot"). */
@@ -1564,11 +1835,62 @@ double void_present_rate(void) { return present_period_ns > 0 ? 1e9 / present_pe
 static uint32_t frames_presented;
 uint32_t void_frames_presented(void) { return frames_presented; }
 
+/* Physics step, region walk and the touch HUD follow presents. Vulkan does not
+ * call d3d_gl_present, so the same bookkeeping is applied from its own count. */
+void d3d_note_vulkan_frame(uint32_t draws)
+{
+    void_hud_present(draws);
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    static uint64_t last_ns;
+    uint64_t now_ns = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+    if (last_ns && now_ns - last_ns < 250000000ull) {
+        double period = (double)(now_ns - last_ns);
+        present_period_ns = present_period_ns > 0 ? present_period_ns + (period - present_period_ns) * 0.1 : period;
+    }
+    /* The GLES statistics line, so benchmarks read both renderers alike: the
+     * interval covers the whole frame up to this present; no swap time. */
+    static uint64_t slowest_ns, start_ns, draws_sum;
+    static uint32_t hitches, frames;
+    static struct timespec cpu_start;
+    static uint64_t wait_start;
+    if (last_ns) {
+        uint64_t interval = now_ns - last_ns;
+        if (interval > slowest_ns) slowest_ns = interval;
+        if (interval >= 50000000ull) ++hitches;
+    }
+    last_ns = now_ns;
+    ++frames_presented;
+    ++frames;
+    draws_sum += draws;
+    if (!start_ns || now_ns - start_ns >= 5000000000ull || frames >= 600) {
+        struct timespec cpu;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
+        uint64_t wait = void_lock_wait_ns();
+        if (start_ns && frames) {
+            double dt = (double)(now_ns - start_ns) / 1e9;
+            double dcpu = (double)(cpu.tv_sec - cpu_start.tv_sec) + (double)(cpu.tv_nsec - cpu_start.tv_nsec) / 1e9;
+            void_log("[gl] frame %u: %.1f fps; per frame %.1f ms wall, %.1f ms cpu, %.1f ms machine wait, %.0f draws, "
+                "%.1f ms swap; slowest %.0f ms, %u over 50 ms", frames_presented, frames / dt, 1000.0 * dt / frames,
+                1000.0 * dcpu / frames, (double)(wait - wait_start) / 1e6 / frames, (double)draws_sum / frames, 0.0,
+                (double)slowest_ns / 1e6, hitches);
+        }
+        slowest_ns = 0;
+        hitches = 0;
+        frames = 0;
+        draws_sum = 0;
+        start_ns = now_ns;
+        cpu_start = cpu;
+        wait_start = wait;
+    }
+}
+
 void d3d_gl_present(d3d_device *dev)
 {
 #ifndef VOID_ANDROID_APP
     if (void_shader_warming) return;
 #endif
+    note_gl_present();
     ring_frame_end();
     if (camera_frames) {
         void_log("[camera] frame %u at %.2f ms: %.4f %.4f %.4f %.4f%s", dev->frame, (double)void_monotonic_ns() / 1e6,
@@ -1637,6 +1959,7 @@ void d3d_gl_present(d3d_device *dev)
         trace_rt = NULL;
         void_log("[trace] frame %u presented", dev->frame);
     }
+    if (censusing(dev)) void_log("[census] frame %u presented draws %u", dev->frame, census_draws);
     if (dump_requested) {
         dump_requested = 0;
         char path[1100];
@@ -1661,7 +1984,7 @@ void d3d_gl_present(d3d_device *dev)
         void_blocking_begin();
         nanosleep(&rest, NULL);
         void_blocking_end();
-    } else if (window_mode && egl_surface != EGL_NO_SURFACE) {
+    } else if (window_mode && egl_surface != EGL_NO_SURFACE && !void_draw_is_vulkan()) {
         EGLint sw = 0, sh = 0;
         eglQuerySurface(egl_display, egl_surface, EGL_WIDTH, &sw);
         eglQuerySurface(egl_display, egl_surface, EGL_HEIGHT, &sh);
@@ -1738,8 +2061,16 @@ void d3d_gl_present(d3d_device *dev)
         struct timespec swap_start, swap_end;
         clock_gettime(CLOCK_MONOTONIC, &swap_start);
         void_blocking_begin();
-        eglSwapBuffers(egl_display, egl_surface);
+        EGLBoolean swapped = eglSwapBuffers(egl_display, egl_surface);
+        EGLint swap_error = swapped ? EGL_SUCCESS : eglGetError();
         void_blocking_end();
+        /* The renderer failure policy: a lost context is the renderer's failure (the launcher decides whether
+           it came within renderers.failureWindowSeconds of the first frame). */
+        if (swap_error == EGL_CONTEXT_LOST) void_renderer_failed("eglSwapBuffers: EGL_CONTEXT_LOST (0x300E)", 1);
+        if (swapped) {
+            void_renderer_presented();
+            void_renderer_qa_frame();
+        }
         clock_gettime(CLOCK_MONOTONIC, &swap_end);
         swap_ns += (uint64_t)(swap_end.tv_sec - swap_start.tv_sec) * 1000000000ull + (uint64_t)swap_end.tv_nsec -
                    (uint64_t)swap_start.tv_nsec;
@@ -1752,3 +2083,4 @@ void d3d_gl_present(d3d_device *dev)
     d3d_gl_invalidate_state();   /* the window blit changed the mask/scissor; the next frame re-applies */
     void_android_frame_presented();
 }
+#endif

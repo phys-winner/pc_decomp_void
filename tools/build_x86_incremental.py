@@ -69,10 +69,10 @@ def renderer_import(source, source_hash, headers, compiler, options, receipt):
 
 
 def compiler_environment():
-    vswhere = str(Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe")
+    vswhere = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
     visual_studio = Path(subprocess.check_output([vswhere, "-latest", "-products", "*", "-property", "installationPath"], text=True).strip())
     msvc = sorted((visual_studio / "VC/Tools/MSVC").iterdir(), reverse=True)[0]
-    sdk_root = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10"
+    sdk_root = Path(r"C:\Program Files (x86)\Windows Kits\10")
     sdk = sorted((sdk_root / "Lib").iterdir(), reverse=True)[0].name
     compiler = msvc / "bin/Hostx64/x86/cl.exe"
     env = os.environ.copy()
@@ -86,7 +86,7 @@ def compiler_environment():
 
 
 def project_headers(names):
-    paths = [ROOT / "native/recomp_types.h"]
+    paths = [ROOT / "native/recomp_types.h", ROOT / "android/runtime/instruction_math.h"]
     for directory in ("reference/pcrecomp/runtime/recomp32", "reference/pcrecomp/runtime/native32"):
         paths += sorted((ROOT / directory).glob("*.h"))
     for name in names:

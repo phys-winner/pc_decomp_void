@@ -13,19 +13,15 @@ foreach ($dependency in $dependencies.PSObject.Properties.Value) {
         & git -C $projectRoot submodule update --init --checkout -- $dependency.directory
         if ($LASTEXITCODE) { throw "Dependency submodule initialization failed: $($dependency.directory)" }
     }
-    if (!$dependency.revision) {
-        $source = Join-Path $dependencyPath 'malloc.c'
-        if (!(Test-Path -LiteralPath $source)) {
+    if (!$dependency.revision -and $dependency.sha256) {
+        # One file, not a repository (dlmalloc's malloc.c).
+        $filePath = Join-Path $dependencyPath ([IO.Path]::GetFileName($dependency.url))
+        if (!(Test-Path -LiteralPath $filePath)) {
             New-Item -ItemType Directory -Force -Path $dependencyPath | Out-Null
-            $download = "$source.download"
-            Invoke-WebRequest -Uri $dependency.url -OutFile $download
-            if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dependency.sha256) {
-                throw 'Downloaded dependency hash mismatch'
-            }
-            Move-Item -LiteralPath $download -Destination $source
+            Invoke-WebRequest -Uri $dependency.url -OutFile $filePath
         }
-        if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dependency.sha256) {
-            throw 'Vendored dependency hash mismatch'
+        if ((Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash -ne $dependency.sha256) {
+            throw "Unexpected dependency hash: $filePath"
         }
         continue
     }

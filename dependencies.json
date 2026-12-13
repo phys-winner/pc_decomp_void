@@ -10,7 +10,7 @@
     "revision": "cf2661bcb55d9a8732e86f79922592d7efdf5383",
     "directory": "reference/mojoshader",
     "license": "zlib",
-    "note": "Last revision with the assembler and preprocessor (removed in 7c3fbde); upstream checkout is unchanged. The build patches pixel-shader DCL semantics in a private copy (tools/build_android.py)."
+    "note": "last revision with the assembler and preprocessor (removed in 7c3fbde); used unmodified"
   },
   "dlmalloc": {
     "url": "https://gee.cs.oswego.edu/pub/misc/malloc.c",

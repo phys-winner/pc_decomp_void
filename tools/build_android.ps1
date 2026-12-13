@@ -8,8 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $project 'build\android'
-$tools = Join-Path $Sdk 'build-tools\36.1.0'
-$androidJar = Join-Path $Sdk 'platforms\android-36\android.jar'
+$tools = Join-Path $Sdk 'build-tools\37.0.0'
+$androidJar = Join-Path $Sdk 'platforms\android-37.2\android.jar'
 $javac = Join-Path $JavaHome 'bin\javac.exe'
 $java = Join-Path $JavaHome 'bin\java.exe'
 $keytool = Join-Path $JavaHome 'bin\keytool.exe'

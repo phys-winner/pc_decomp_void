@@ -8,9 +8,9 @@
 # new game's first location and a loaded save's map.
 set -e
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
-PROFDATA="${PROFDATA:-${ANDROID_NDK:?Set ANDROID_NDK}/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-profdata.exe}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
+PROFDATA="${PROFDATA:-${HOME}/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-profdata.exe}"
 DIR=/data/local/tmp/void
 cd "$(dirname "$0")/.."
 scripts=("$@")

@@ -3,6 +3,61 @@ package org.thevoid.port;
 import java.util.Locale;
 
 public final class PortLanguageTest {
+    static void put(java.io.File root, String path, String text) throws Exception {
+        java.nio.file.Path file = new java.io.File(root, path).toPath();
+        java.nio.file.Files.createDirectories(file.getParent());
+        java.nio.file.Files.write(file, text.getBytes("UTF-8"));
+    }
+
+    static java.io.File install(java.io.File root, String title) throws Exception {
+        put(root, "data/info.xml", "<Info EngTitle=\"" + title + "\" />");
+        put(root, "bin/win32/Game.exe", title);
+        put(root, "userdata/Documents/My Games/" + title + "/a.sav", title);
+        return root;
+    }
+
+    static boolean has(java.io.File root, String path) { return new java.io.File(root, path).isFile(); }
+
+    /** Every earlier layout ends as game, game-tension, userdata, userdata-tension with its saves. */
+    static void layouts(java.nio.file.Path root) throws Exception {
+        for (String first : new String[] {"Tension", "Turgor"}) {
+            String second = first.equals("Tension") ? "Turgor" : "Tension";
+            java.io.File base = install(root.resolve("layout-" + first + "/TheVoid").toFile(), first);
+            java.io.File beside = install(root.resolve("layout-" + first + "/TheVoid-2").toFile(), second);
+            put(base, "archive.zip", "zip");
+            java.util.List<Layout.Move> moves = Layout.arrange(base, first.equals("Tension") ? beside : base, first.equals("Tension") ? base : beside);
+            assert moves.size() == 2 && moves.get(0).from.equals(base) && moves.get(1).from.equals(beside);
+            assert !beside.exists() && !new java.io.File(base, "data").exists() && has(base, "archive.zip");
+            assert !Layout.isTension(Layout.game(base, false)) && Layout.isTension(Layout.game(base, true));
+            assert has(base, "game/bin/win32/Game.exe") && has(base, "game-tension/bin/win32/Game.exe");
+            assert has(base, "userdata/Documents/My Games/Turgor/a.sav") && has(base, "userdata-tension/Documents/My Games/Tension/a.sav");
+            assert !new java.io.File(base, "userdata/Documents/My Games/Tension").exists();
+            assert Layout.arrange(base, Layout.game(base, false), Layout.game(base, true)).isEmpty() : "a second start moves nothing";
+        }
+        java.io.File nested = install(root.resolve("layout-nested/TheVoid").toFile(), "Turgor");
+        install(new java.io.File(nested, "game-tension"), "Tension");
+        assert Layout.arrange(nested, nested, new java.io.File(nested, "game-tension")).size() == 1;
+        Layout.moveProfile(nested, new java.io.File(nested, "game-tension"), true);
+        assert has(nested, "game/data/info.xml") && has(nested, "userdata/Documents/My Games/Turgor/a.sav")
+            && has(nested, "userdata-tension/Documents/My Games/Tension/a.sav") && !new java.io.File(nested, "game-tension/userdata").exists();
+        java.io.File cut = root.resolve("layout-cut/TheVoid").toFile();
+        put(cut, "game.moving/bin/win32/Game.exe", "x"); put(cut, "data/info.xml", "<Info EngTitle=\"Void\" />");
+        assert Layout.arrange(cut, cut, null).size() == 1 && has(cut, "game/bin/win32/Game.exe") && has(cut, "game/data/info.xml");
+        java.io.File last = root.resolve("layout-last/TheVoid").toFile();
+        put(last, "game-tension.moving/data/info.xml", "<Info EngTitle=\"Tension\" />");
+        assert Layout.arrange(last, null, last).size() == 1 && has(last, "game-tension/data/info.xml");
+        java.io.File taken = install(root.resolve("layout-taken/TheVoid").toFile(), "Turgor");
+        put(taken, "game/notes.txt", "player");
+        assert Layout.arrange(taken, taken, null).isEmpty() && has(taken, "data/info.xml") && has(taken, "game/notes.txt");
+        java.io.File unused = install(root.resolve("layout-own/TheVoid").toFile(), "Turgor");
+        java.io.File own = install(root.resolve("layout-own/My Game").toFile(), "Turgor");
+        assert Layout.arrange(unused, own, null).isEmpty() && has(own, "data/info.xml") : "a folder the player chose stays";
+        assert Layout.profile(unused, true, "userdata-tension").getName().equals("userdata-tension")
+            && Layout.profile(unused, false, "userdata-tension").getName().equals("userdata")
+            && Layout.profile(unused, true, "userdata-qa1").getName().equals("userdata-qa1");
+        System.out.println("PASS: every earlier folder layout becomes game, game-tension, userdata, userdata-tension");
+    }
+
     public static void main(String[] args) throws Exception {
         Locale.setDefault(Locale.ENGLISH);
         String[] codes = {"en", "ru", "de", "pl"};
@@ -34,10 +89,9 @@ public final class PortLanguageTest {
         java.nio.file.Path save = new java.io.File(modern, "userdata/Documents/save.bin").toPath();
         java.nio.file.Files.createDirectories(save.getParent());
         java.nio.file.Files.write(save, new byte[] {1, 2, 3});
-        Profile.migrateGame(modern, legacy, "userdata");
+        Layout.moveProfile(modernCopy, legacy, true);
         assert java.nio.file.Files.exists(save);
-        assert !new java.io.File(legacy, "userdata").exists();
-        Profile.migrateGame(modern, modernCopy, "userdata");
+        Layout.moveProfile(modernCopy, modern, false);
         assert !java.nio.file.Files.exists(save);
         assert java.util.Arrays.equals(java.nio.file.Files.readAllBytes(new java.io.File(modernCopy, "userdata/Documents/save.bin").toPath()), new byte[] {1, 2, 3});
         java.io.File emptyBase = root.resolve("old-default").toFile();
@@ -59,6 +113,16 @@ public final class PortLanguageTest {
         java.util.Map<String, String> inferred = LauncherHooks.legacyChoices(inferredBase, "", null, 0, null);
         assert inferred.get("part.void.game").equals(oldGame.getAbsolutePath());
         assert !inferred.containsKey("option.large_address_aware");
+        java.io.File mixedBase = root.resolve("mixed/TheVoid").toFile(), beside = root.resolve("mixed/TheVoid-2").toFile();
+        java.io.File unfinished = root.resolve("mixed/TheVoid-2.part").toFile();
+        for (java.io.File game : new java.io.File[] {mixedBase, beside, unfinished}) {
+            java.nio.file.Files.createDirectories(new java.io.File(game, "data").toPath());
+            java.nio.file.Files.write(new java.io.File(game, "data/info.xml").toPath(),
+                ("<Info EngTitle=\"" + (game == mixedBase ? "Tension" : "Turgor") + "\" />").getBytes("UTF-8"));
+        }
+        java.util.Map<String, String> mixed = LauncherHooks.legacyChoices(mixedBase, "", null, 0, null);
+        assert mixed.get("part.tension.game").equals(mixedBase.getAbsolutePath());
+        assert mixed.get("part.void.game").equals(beside.getAbsolutePath());
         assert !inferred.containsKey("intro.void") && !inferred.containsKey("intro.tension");
         java.nio.file.Files.createDirectories(new java.io.File(legacy, "userdata/overrides").toPath());
         for (String value : new String[] {"0", "1"}) {
@@ -70,11 +134,9 @@ public final class PortLanguageTest {
         java.nio.file.Path oldSave = new java.io.File(inferredBase, "userdata/Documents/old-save.bin").toPath();
         java.nio.file.Files.createDirectories(oldSave.getParent());
         java.nio.file.Files.write(oldSave, new byte[] {4, 5, 6});
-        Profile.migrateGame(inferredBase, legacy, "userdata");
-        assert java.nio.file.Files.exists(oldSave);
-        Profile.migrateGame(inferredBase, oldGame, "userdata");
-        assert !java.nio.file.Files.exists(oldSave);
-        assert java.util.Arrays.equals(java.nio.file.Files.readAllBytes(new java.io.File(oldGame, "userdata/Documents/old-save.bin").toPath()), new byte[] {4, 5, 6});
+        Layout.moveProfile(inferredBase, oldGame, false);
+        assert java.nio.file.Files.exists(oldSave) : "the shared profile of the 2009 edition is already in place";
+        layouts(root);
         java.lang.reflect.Method adopt = org.thevoid.port.launcher.Launch.class.getDeclaredMethod("adopt", java.io.File.class, java.util.Map.class);
         adopt.setAccessible(true);
         java.io.File state = root.resolve("state").toFile();

@@ -2,21 +2,17 @@
 them with Microsoft's d3dx9_36.dll on this PC (a standalone x86 tool, not the
 game) and push the bytecode back.
 
-    python tools/shader_service.py [--serial SERIAL]
+    python tools/shader_service.py --serial SERIAL
 """
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 
-from toolchain import ADB
-
 ROOT = Path(__file__).resolve().parents[1]
+ADB = os.environ.get("ADB", str(Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platform-tools/adb.exe"))
 DEVICE_CACHE = os.environ.get("VOID_DEVICE_CACHE", "/sdcard/TheVoid/userdata/shadercache")
 WORK = ROOT / "build/shadercache"
 
@@ -26,13 +22,6 @@ def adb(serial, *args, check=True):
 
 
 def build_tool():
-    from lift_d3dx import SPEC
-    config = json.loads((ROOT / "port.json").read_text())
-    source_dll = ROOT / config["d3dx_compiler"]
-    if hashlib.sha256(source_dll.read_bytes()).hexdigest() != SPEC["sha256"]:
-        raise ValueError("d3dx9_36.dll hash mismatch")
-    WORK.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source_dll, WORK / "d3dx9_36.dll")
     sys.path.insert(0, str(ROOT / "tools"))
     import build_x86_incremental as b
     compiler, env, _ = b.compiler_environment()
@@ -46,8 +35,7 @@ def build_tool():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL"),
-                        required=not (os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL")))
+    parser.add_argument("--serial", default=os.environ.get("VOID_SERIAL"), required=not os.environ.get("VOID_SERIAL"))
     parser.add_argument("--watch", type=float, default=0, help="Keep serving for this many seconds")
     args = parser.parse_args()
     if args.watch:

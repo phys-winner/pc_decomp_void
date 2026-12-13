@@ -2,7 +2,7 @@
 the game, the PE images the generated code was lifted from, the shader and
 effect caches of the Windows profile and, on request, the user's saves.
 
-    python tools/push_game_data.py [--serial SERIAL] [--saves]
+    python tools/push_game_data.py --serial SERIAL [--saves]
     python tools/push_game_data.py --game original/the-void-german --target game-german
 
 Layout on the device (android/host reads it, the APK and the shell build alike):
@@ -10,7 +10,7 @@ Layout on the device (android/host reads it, the APK and the shell build alike):
     /sdcard/TheVoid/game-*    further releases (--target), chosen in the APK
                               (game.txt) or with the shell build's --game
     /sdcard/TheVoid/lifted    rebased images (generated/input) and GameModule.dll
-    /sdcard/TheVoid/userdata  the writable profile (Documents, caches, saves)
+    /sdcard/TheVoid/userdata, userdata-tension  the writable profiles (Documents, caches, saves)
 Every release runs on the same lifted images: the English/Russian 2009 build
 (the German and Polish releases ship other builds of the DLLs; only their data
 is used). Files already on the device with the same size and SHA-256 are
@@ -29,9 +29,8 @@ import sys
 
 from void_profile import game_directory, profile_title
 
-from toolchain import ADB
-
 ROOT = Path(__file__).resolve().parents[1]
+ADB = os.environ.get("ADB", str(Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platform-tools/adb.exe"))
 DEVICE = "/sdcard/TheVoid"
 LIFTED = ["Game.exe", "Engine.dll", "FS.dll", "VFS.dll", "Sound.dll", "Video.dll", "RendererD3D.dll",
           "NxCharacter.dll", "PhysXCore.dll", "PhysXCooking.dll", "d3dx9_36.dll"]
@@ -108,8 +107,7 @@ def other_release(game):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL"),
-                        required=not (os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL")))
+    parser.add_argument("--serial", default=os.environ.get("VOID_SERIAL"), required=not os.environ.get("VOID_SERIAL"))
     parser.add_argument("--game", type=Path, help="Release directory to push (default: port.json game_directory)")
     parser.add_argument("--target", default="game", help="Directory under /sdcard/TheVoid (game, game-german, ...)")
     parser.add_argument("--saves", action="store_true", help="Also copy the user's saves (Documents\\My Games\\<title>)")
@@ -132,7 +130,7 @@ def main():
                         "--title", title], check=True)
         saves = args.saves_dir or Path(os.path.expandvars(rf"%USERPROFILE%\Documents\My Games\{title}\Savegames"))
         if args.saves and saves.is_dir():
-            push_tree(args.serial, saves, f"{DEVICE}/userdata/Documents/My Games/{title}/Savegames")
+            push_tree(args.serial, saves, f"{DEVICE}/userdata{'-tension' if title == 'Tension' else ''}/Documents/My Games/{title}/Savegames")
         return
     lifted = ROOT / "build/lifted-images"
     lifted.mkdir(parents=True, exist_ok=True)
@@ -144,7 +142,7 @@ def main():
                     "--title", title], check=True)
     saves = args.saves_dir or Path(os.path.expandvars(rf"%USERPROFILE%\Documents\My Games\{title}\Savegames"))
     if args.saves and saves.is_dir():
-        push_tree(args.serial, saves, f"{DEVICE}/userdata/Documents/My Games/{title}/Savegames")
+        push_tree(args.serial, saves, f"{DEVICE}/userdata{'-tension' if title == 'Tension' else ''}/Documents/My Games/{title}/Savegames")
 
 
 if __name__ == "__main__":

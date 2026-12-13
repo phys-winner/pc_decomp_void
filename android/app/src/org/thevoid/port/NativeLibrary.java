@@ -39,20 +39,24 @@ final class NativeLibrary {
             || entry(context.getAssets(), file) != null;
     }
 
-    /** Loads lib<library>.so, unpacking it first if this build's copy is not in the files yet. */
+    /** Loads lib<library>.so, unpacking this build's copy if needed. */
     static void load(Context context, String library) throws IOException {
-        String file = "lib" + library + ".so";
-        File dev = new File(context.getFilesDir(), file);
-        if (dev.isFile()) {
-            if (!dev.setReadOnly()) throw new IOException("cannot protect " + dev);
-            System.load(dev.getAbsolutePath());
-            return;
-        }
-        String[] entry = entry(context.getAssets(), file);
-        if (entry == null) {
+        File edition = prepare(context, library);
+        if (edition == null) {
             System.loadLibrary(library);
             return;
         }
+        if (!edition.setReadOnly()) throw new IOException("cannot protect " + edition);
+        System.load(edition.getAbsolutePath());
+    }
+
+    /** The file System.load will open, or null when this build has no unpacked copy. */
+    private static File prepare(Context context, String library) throws IOException {
+        String file = "lib" + library + ".so";
+        File dev = new File(context.getFilesDir(), file);
+        if (dev.isFile()) return dev;
+        String[] entry = entry(context.getAssets(), file);
+        if (entry == null) return null;
         long size = Long.parseLong(entry[1]);
         File dir = new File(context.getFilesDir(), "native");
         File target = new File(dir, file), stamp = new File(dir, file + ".sha256");
@@ -90,8 +94,7 @@ final class NativeLibrary {
             android.util.Log.i("TheVoid", "native: " + file + " unpacked (" + size + " bytes) in "
                 + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
         }
-        if (!target.setReadOnly()) throw new IOException("cannot protect " + target);
-        System.load(target.getAbsolutePath());
+        return target;
     }
 
     /** The library's line of assets/native/index.txt: {name, size, sha256, chunk, packed sizes}, or null. */

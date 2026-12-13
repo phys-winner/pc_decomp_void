@@ -47,8 +47,9 @@ static uint64_t warm_hash(const void *bytes, size_t size)
 static void recipe_directory(char path[1200])
 {
     const char *base = void_d3dx_packaged_cache_dir();
-    if (base[0]) snprintf(path, 1200, "%s/../shaderwarm", base);
-    else snprintf(path, 1200, "%s/shaderwarm", void_data_dir());
+    if (base[0]) {
+        if (void_shader_sibling_path(base, "shaderwarm", path, 1200) != 0) path[0] = 0;
+    } else snprintf(path, 1200, "%s/shaderwarm", void_data_dir());
 }
 
 static int valid_recipe(const void *bytes, size_t size)
@@ -81,10 +82,13 @@ static void binary_path(uint64_t recipe, char path[1200])
 {
     const char *base = void_d3dx_packaged_cache_dir();
     char dir[1100];
-    if (base[0]) snprintf(dir, sizeof dir, "%s/../programcache", base);
-    else snprintf(dir, sizeof dir, "%s/programcache", void_data_dir());
+    dir[0] = 0;
+    if (base[0]) {
+        if (void_shader_sibling_path(base, "programcache", dir, sizeof dir) != 0) dir[0] = 0;
+    } else snprintf(dir, sizeof dir, "%s/programcache", void_data_dir());
     static int made;
-    if (!made) { mkdir(dir, 0775); made = 1; }
+    if (dir[0] && !made) { mkdir(dir, 0775); made = 1; }
+    if (!dir[0]) { path[0] = 0; return; }
     snprintf(path, 1200, "%s/%016llx.bin", dir, (unsigned long long)recipe);
 }
 
@@ -319,10 +323,35 @@ GLuint d3d_warm_program(GLuint vs, GLuint ps, int count, const char *const *name
 static int warm_bytecode_valid(const void *bytes, size_t size)
 {
     uint32_t version, end;
+    if (void_shader_token_ok(bytes, (uint32_t)size)) return 1;
     if (size < 8 || size % 4) return 0;
     memcpy(&version, bytes, 4); memcpy(&end, (const char *)bytes + size - 4, 4);
     uint32_t type = version >> 16, major = (version >> 8) & 255;
     return (type == 0xfffe || type == 0xffff) && major >= 1 && major <= 3 && end == 0xffff;
+}
+
+extern char *d3d_gles_varying_names(const char *source);
+
+/* Rewrite old on-disk recipes before deduplication and hashing. Their old
+ * program binaries have different keys and must never be loaded for the new
+ * interface. Identical normalized recipes share the same warm entry. */
+static void *normalize_recipe(const void *bytes, size_t *size)
+{
+    const recipe_header *old = bytes;
+    const char *vertex = (const char *)(old + 1), *pixel = vertex + old->vertex_size;
+    char *nv = d3d_gles_varying_names(vertex), *np = d3d_gles_varying_names(pixel);
+    if (!nv || !np) { free(nv); free(np); return NULL; }
+    size_t vn = strlen(nv) + 1, pn = strlen(np) + 1;
+    size_t total = sizeof *old + vn + pn;
+    recipe_header *h = (vn <= SOURCE_LIMIT && pn <= SOURCE_LIMIT) ? malloc(total) : NULL;
+    if (h) {
+        memcpy(h, old, sizeof *h);
+        h->vertex_size = (uint32_t)vn; h->pixel_size = (uint32_t)pn;
+        memcpy(h + 1, nv, vn); memcpy((char *)(h + 1) + vn, np, pn);
+        *size = total;
+    }
+    free(nv); free(np);
+    return h;
 }
 
 static void scan_directory(const char *path, int recipe)
@@ -348,6 +377,14 @@ static void scan_directory(const char *path, int recipe)
             /* Older Mojo recipes precede the fp32 repair; keep files and FF recipes. */
             if (strstr(pixel, "precision mediump float;") && strstr(pixel, "#define texture2D texture\n") &&
                 strstr(pixel, "ps_")) { free(bytes); continue; }
+        }
+        if (recipe) {
+            size_t normalized_size = (size_t)length;
+            void *normalized = normalize_recipe(bytes, &normalized_size);
+            free(bytes);
+            if (!normalized) continue;
+            bytes = normalized;
+            length = (long)normalized_size;
         }
         uint64_t hash = warm_hash(bytes, (size_t)length);
         warm_entry *e = queue;
@@ -384,9 +421,9 @@ static void *scan_caches(void *unused)
     (void)unused;
     uint64_t began = void_monotonic_ns();
     char path[1200];
-    const char *packaged = void_d3dx_packaged_cache_dir();
-    if (packaged[0]) scan_directory(packaged, 0);
-    snprintf(path, sizeof path, "%s/shadercache", void_data_dir()); scan_directory(path, 0);
+    /* Shaderwarm recipes are GL program text, not bytecode. Profile and APK
+     * shader-cache .bin files are not warmed: the library already has them. */
+    (void)path;
     recipe_directory(path); scan_directory(path, 1);
     uint64_t bytes = atomic_load_explicit(&binary_bytes, memory_order_relaxed);
     void_log("[shaderwarm] caches scanned in %.0f ms: %u stages/programs; programs kept %.1f MB",

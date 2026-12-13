@@ -22,6 +22,7 @@ public final class RestartActivity extends Activity {
             getIntent().getStringExtra(org.thevoid.port.launcher.Launch.EXTRA_DISTRIBUTION));
         i.putExtra(Launcher.EXTRA_GAME, getIntent().getStringExtra(Launcher.EXTRA_GAME));
         i.putExtra("userdata", getIntent().getStringExtra("userdata"));
+        i.putExtra("renderer", getIntent().getStringExtra("renderer"));
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(i);
         finish();

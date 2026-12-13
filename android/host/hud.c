@@ -5,6 +5,8 @@
  * the file bytes when D3DX creates a texture from them. */
 #include "host.h"
 #include "hud.h"
+#include "void_shaderlib.h"
+#include "void_shader_image_ref.h"
 #include "vfs_dir.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -131,7 +133,12 @@ static uint64_t fnv64(const uint8_t *p, size_t n)
 
 uint32_t void_hud_shader_tag_for(const uint8_t *data, uint32_t size)
 {
-    uint64_t hash = fnv64(data, size);
+    uint64_t hash = 0;
+    /* A native token or a VISR image reference stores the FNV-1a of the
+     * original bytecode. Hashing the reference bytes would miss that key. */
+    if (void_shader_image_ref_read(data, size, &hash, NULL)) {
+        /* material already stored */
+    } else if (!void_shader_token_read(data, size, &hash, NULL, NULL)) hash = fnv64(data, size);
     for (size_t i = 0; i < sizeof obscura_shaders / sizeof *obscura_shaders; ++i)
         if (obscura_shaders[i] == hash) return HUD_OBSCURA;
     return 0;

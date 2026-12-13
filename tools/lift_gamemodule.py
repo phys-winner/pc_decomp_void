@@ -32,7 +32,9 @@ def load_catalog():
 def main():
     config = json.loads((ROOT / "port.json").read_text())
     binary = Path(config["game_directory"]) / "bin/win32/GameModule.dll"
-    if sha256(binary) != MODULE_SHA256:
+    manifest = json.loads((ROOT / "research/binary-manifest.json").read_text())
+    module = next(row for row in manifest["modules"] if row["name"] == "GameModule.dll")
+    if module["sha256"] != MODULE_SHA256 or sha256(binary) != MODULE_SHA256:
         raise ValueError("Original GameModule.dll hash mismatch")
     catalog, catalog_sha256 = load_catalog()
     dependency = json.loads((ROOT / "dependencies.json").read_text())["pcrecomp"]
@@ -51,7 +53,6 @@ def main():
     (generated / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print("GameModule: pinned inputs verified; generating Game and GameModule", file=sys.stderr, flush=True)
     game_functions, game_report = generate_game()
-    (ROOT / "generated/input/GameModule.dll").write_bytes(binary.read_bytes())
     tables = json.loads((ROOT / "config/GameModule.jump-tables.json").read_text())
     jump_tables = {int(row["address"], 0): (row.get("first_index", 0), row["count"]) for row in tables}
     if len(jump_tables) != len(tables):

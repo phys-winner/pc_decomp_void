@@ -17,16 +17,16 @@ profile = (port / "Profile.java").read_text(encoding="utf-8")
 launcher = (port / "Launcher.java").read_text(encoding="utf-8")
 activity = (port / "GameActivity.java").read_text(encoding="utf-8")
 assert "base = game;" in method(activity, "@Override protected void onCreate(Bundle state)")
-assert 'File data = new File(base, userdata);' in method(activity, "private void start(Release release)")
+assert 'File data = Layout.profile(Launcher.baseDir(), Settings.legacyGame, userdata);' in method(activity, "private void start(Release release)")
 prepare = method(activity, "private void prepareAssets(")
-assert prepare.index("Profile.migrateGame(Launcher.baseDir(), release.dir, data.getName())") < prepare.index("ScriptOverrides.install(")
-assert 'new File(base, "userdata/overrides/settings.xml")' in launcher
+assert prepare.index("Layout.moveProfile(Launcher.baseDir(), release.dir, Settings.legacyGame)") < prepare.index("ScriptOverrides.install(")
 
 probe = OUT / "ProfileStorageProbe.java"
 probe.write_text('''import java.io.*;
 import java.nio.file.*;
 public class ProfileStorageProbe {
     File base, game;
+    static class Layout {static File profile(File b,boolean t,String n){return new File(b,"userdata");}static boolean isTension(File g){return false;}}
 ''' + method(profile, "static void migrate(") + "\n" + method(launcher, "private File gameSettings()") + '''
     static void put(File root, String path, String text) throws IOException {
         File file = new File(root, path);

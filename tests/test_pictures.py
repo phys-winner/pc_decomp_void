@@ -16,9 +16,9 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-NDK = Path(os.environ.get("ANDROID_NDK", (Path(os.environ.get("ANDROID_SDK") or os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "AppData/Local/Android/Sdk") / "ndk/27.2.12479018")))
+NDK = Path(os.environ.get("ANDROID_NDK", str(Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "ndk/27.2.12479018")))
 CLANG = NDK / "toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
-ADB = os.environ.get("ADB", str(Path(os.environ.get("ANDROID_SDK") or os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "AppData/Local/Android/Sdk") / "platform-tools/adb.exe"))
+ADB = os.environ.get("ADB", str(Path(os.environ.get("ANDROID_SDK", Path.home() / "AppData/Local/Android/Sdk")) / "platform-tools/adb.exe"))
 REMOTE = "/data/local/tmp/void"
 W, H = 37, 23
 EXT = ["bmp", "jpg", "tga", "png", "dds", "ppm", "dib", "hdr", "pfm"]
@@ -86,8 +86,7 @@ def read_hdr(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL"),
-                        required=not (os.environ.get("ANDROID_SERIAL") or os.environ.get("VOID_SERIAL")))
+    parser.add_argument("--serial", default=os.environ.get("VOID_SERIAL"), required=not os.environ.get("VOID_SERIAL"))
     args = parser.parse_args()
     out = ROOT / "build/pictures-probe"
     out.mkdir(parents=True, exist_ok=True)

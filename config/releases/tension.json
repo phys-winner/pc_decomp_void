@@ -2,7 +2,6 @@
   "name": "tension",
   "title": "Tension (Polish release, CD Projekt; 2008 build of the game)",
   "game_directory": "original/the-void-polish",
-  "physx_directory": "original/physx/2.7.3",
   "note": "Steam depot 37005 (polish). Game.exe ... NxCharacter.dll are the 2008 build (Engine requests PhysX SDK 2.7.3); the data is the 2008 game, not the 2009 'The Void'. PhysX 2.7.3 comes from the user's NVIDIA PhysX legacy system software.",
   "modules": [
     {"name": "Game", "prefix": "game", "file": "{game}/bin/win32/Game.exe", "base": "0x00400000",
@@ -24,10 +23,10 @@
     {"name": "NxCharacter", "prefix": "nxcharacter", "file": "{game}/bin/win32/NxCharacter.dll", "base": "0x17000000",
      "sha256": "09217cd6657a5e29639de720101594d8d24f0540d91b3d5a1fded46e3ad15c64"},
     {"name": "PhysXCore", "prefix": "physxcore", "base": "0x18000000",
-     "file": "{physx}/PhysXCore.dll",
+     "file": "C:/Program Files (x86)/NVIDIA Corporation/PhysX/Engine/v2.7.3/PhysXCore.dll",
      "sha256": "6ee933831da916518ff979c8388cc4140873ef901e12ec15dfe1bcdd866419d7"},
     {"name": "PhysXCooking", "prefix": "physxcooking", "base": "0x19000000",
-     "file": "{physx}/PhysXCooking.dll",
+     "file": "C:/Program Files (x86)/NVIDIA Corporation/PhysX/Engine/v2.7.3/PhysXCooking.dll",
      "sha256": "dbe5c451bffea7aab489f0ec927c3fb8a0fc87b78cf621b8df69ed01bb266b00"}
   ],
   "shared_modules": [

@@ -179,7 +179,7 @@ def main():
     }'''
     java_path = out / 'LegacyMenuScreenProbe.java'
     java_path.write_text(java, encoding='utf-8')
-    java_bin = Path(os.environ.get('JAVA_HOME', '')) / 'bin'
+    java_bin = Path(os.environ.get('JAVA_HOME', r'C:\Portable\jdk-24.0.1')) / 'bin'
     subprocess.run([str(java_bin/'javac.exe'), '--release', '8', '-d', str(out), str(java_path)], check=True)
     checked = subprocess.run([str(java_bin/'java.exe'), '-ea', '-cp', str(out), 'LegacyMenuScreenProbe'],
                              check=True, capture_output=True, text=True)

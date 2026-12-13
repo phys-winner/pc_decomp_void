@@ -13,11 +13,8 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
-/** Bundled D3DX shader answers prepared on the PC (tools/shader_service.py,
- *  carried in assets/shadercache), shared by all profiles in app-private storage.
- *  On a cache miss, android/host/d3dx9.c compiles HLSL on the device and keeps
- *  the learned answer. Each profile's writable shadercache is another lookup source.
- *  The bundled manifest also verifies and repairs interrupted or corrupt copies. */
+/** Maps the native shader library inside the APK and installs GL program recipes.
+ *  Unmodded lookups do not compile HLSL and do not copy shadercache or shaderpack. */
 final class ShaderCache {
     private ShaderCache() { }
 
@@ -62,65 +59,46 @@ final class ShaderCache {
 
     static void install(Context c, File appFiles, Progress progress) throws IOException {
         installWarmup(c, appFiles);
-        installPack(c, appFiles);
-        File dir = new File(appFiles, "shadercache");
-        String list = new String(read(c, "shadercache/index.txt"), StandardCharsets.UTF_8);
-        java.util.List<String[]> names = new java.util.ArrayList<>();
-        for (String line : list.split("\n")) {
-            String name = line.trim();
-            if (name.isEmpty()) continue;
-            String[] entry = name.split("\\s+");
-            if (!entry[0].matches("[0-9a-f]{16}\\.(bin|err)")
-                || entry.length != 1 && entry.length != 3 && entry.length != 4)
-                throw new IOException("invalid shader cache entry: " + name);
-            if (entry.length >= 3) {
-                try {
-                    if (Long.parseLong(entry[1]) <= 0 || !entry[2].matches("[0-9a-f]{64}"))
-                        throw new NumberFormatException();
-                } catch (NumberFormatException e) { throw new IOException("invalid shader cache metadata: " + name, e); }
-            }
-            /* A fourth field names the shipped content this one duplicates: no
-             * asset of its own, a hard link to that name on the device. */
-            if (entry.length == 4 && (!entry[3].matches("[0-9a-f]{16}\\.(bin|err)") || entry[3].equals(entry[0])))
-                throw new IOException("invalid shader cache alias: " + name);
-            names.add(entry);
-        }
-        File noted = new File(dir, "apk");
-        String version = "4:" + sha256(list.getBytes(StandardCharsets.UTF_8));
-        /* The note names this APK's list and the stamp of the copies it
-         * verified: while no copy was written, removed or replaced since,
-         * the copies need not be hashed again (seconds at each start). */
-        if (stamped(noted, version, dir, names)) {
-            progress.update(names.size(), names.size());
-            return;
-        }
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
-        int added = 0, completed = 0;
-        progress.update(0, names.size());
-        for (String[] entry : names) {   // the shipped contents first, so a duplicate can link to one
-            if (entry.length == 4) continue;
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("shader cache preparation cancelled");
-            String name = entry[0];
-            File out = new File(dir, name);
-            if (!matches(out, entry)) {
-                byte[] data = read(c, "shadercache/" + name);
-                if (data.length == 0 || entry.length == 3 && (data.length != Long.parseLong(entry[1]) || !sha256(data).equals(entry[2])))
-                    throw new IOException("invalid bundled shader cache entry: " + name);
-                write(out, data);
-                ++added;
-            }
-            progress.update(++completed, names.size());
-        }
-        for (String[] entry : names) {   // the duplicates, as links to the content they share
-            if (entry.length != 4) continue;
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("shader cache preparation cancelled");
-            File out = new File(dir, entry[0]);
-            if (!matches(out, entry) && link(new File(dir, entry[3]), out)) ++added;
-            progress.update(++completed, names.size());
-        }
-        write(noted, (version + "\n" + stamp(dir, names)).getBytes(StandardCharsets.UTF_8));
-        android.util.Log.i("TheVoid", "shader cache: " + added + " of " + names.size() + " added to " + dir);
+        mapShaderLib(c, appFiles);
+        progress.update(1, 1);
     }
+
+    /** Map the ZIP_STORED native library inside the APK. The bytes are not copied. */
+    private static void mapShaderLib(Context c, File appFiles) throws IOException {
+        android.content.res.AssetFileDescriptor fd = c.getAssets().openFd("void_shaderlib.bin");
+        long offset, length;
+        try {
+            offset = fd.getStartOffset();
+            length = fd.getDeclaredLength();
+        } finally {
+            fd.close();
+        }
+        if (length < 64) throw new IOException("shader library is empty");
+        String apk = c.getApplicationInfo().sourceDir;
+        if (apk == null || apk.isEmpty()) throw new IOException("shader library has no apk path");
+        File map = new File(appFiles, "void_shaderlib.map");
+        String have = map.isFile() ? new String(readFile(map), StandardCharsets.UTF_8) : "";
+        String prefix = "offset=" + offset + "\nlength=" + length + "\napk=" + apk + "\n";
+        if (have.startsWith(prefix) && have.contains("\nsha256=") && have.contains("sha256=")) return;
+        java.security.MessageDigest sha;
+        try { sha = java.security.MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+        try (InputStream in = c.getAssets().open("void_shaderlib.bin")) {
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("shader library map cancelled");
+                sha.update(buf, 0, n);
+            }
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : sha.digest()) hex.append(String.format("%02x", b));
+        String note = prefix + "sha256=" + hex + "\n";
+        if (!appFiles.isDirectory() && !appFiles.mkdirs()) throw new IOException("cannot create " + appFiles);
+        write(map, note.getBytes(StandardCharsets.UTF_8));
+        android.util.Log.i("TheVoid", "shader library mapped: " + length + " bytes at " + offset);
+    }
+
 
     private static void installWarmup(Context c, File appFiles) throws IOException {
         String list;
@@ -154,47 +132,6 @@ final class ShaderCache {
         write(noted, (version + "\n" + stamp(dir, entries)).getBytes(StandardCharsets.UTF_8));
     }
 
-    /** assets/shaderpack.bin, the pregenerated variants as one file (d3dx9.c
-     *  looks there when the cache folder has no answer; the menu's warm-up
-     *  leaves it alone): copied once, streamed and checked against
-     *  assets/shaderpack.txt ("size sha256"); the note spares the hash later. */
-    private static void installPack(Context c, File appFiles) throws IOException {
-        String expected;
-        try { expected = new String(read(c, "shaderpack.txt"), StandardCharsets.UTF_8).trim(); }
-        catch (java.io.FileNotFoundException legacy) { return; }
-        String[] meta = expected.split("\\s+");
-        if (meta.length != 2 || !meta[0].matches("[0-9]+") || !meta[1].matches("[0-9a-f]{64}"))
-            throw new IOException("invalid shader pack note: " + expected);
-        long size = Long.parseLong(meta[0]);
-        File pack = new File(appFiles, "shaderpack.bin"), noted = new File(appFiles, "shaderpack.txt");
-        if (pack.isFile() && pack.length() == size && noted.isFile()
-            && new String(readFile(noted), StandardCharsets.UTF_8).trim().equals(expected)) return;
-        File part = new File(pack.getPath() + ".part");
-        try {
-            java.security.MessageDigest sha;
-            try { sha = java.security.MessageDigest.getInstance("SHA-256"); }
-            catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
-            long copied = 0;
-            try (InputStream in = c.getAssets().open("shaderpack.bin"); FileOutputStream out = new FileOutputStream(part)) {
-                byte[] buf = new byte[1 << 16];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("shader pack copy cancelled");
-                    out.write(buf, 0, n);
-                    sha.update(buf, 0, n);
-                    copied += n;
-                }
-            }
-            StringBuilder hex = new StringBuilder();
-            for (byte b : sha.digest()) hex.append(String.format("%02x", b));
-            if (copied != size || !hex.toString().equals(meta[1])) throw new IOException("invalid bundled shader pack");
-            Files.move(part.toPath(), pack.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            part.delete();
-        }
-        write(noted, (expected + "\n").getBytes(StandardCharsets.UTF_8));
-        android.util.Log.i("TheVoid", "shader pack: " + size + " bytes installed");
-    }
 
     private static boolean matches(File file, String[] entry) throws IOException {
         return file.isFile() && file.length() > 0 && (entry.length == 1

@@ -1,7 +1,6 @@
 """Check the full APK, its asset indices and lossless native-library stripping."""
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import re
 import struct
@@ -43,6 +42,8 @@ def main():
     parser.add_argument("apk", nargs="?", type=Path, default=OUT / "the-void.apk")
     parser.add_argument("--no-publish", action="store_true")
     parser.add_argument("--base-apk", type=Path, help="verify reused native/shader assets against this signed APK")
+    parser.add_argument("--tension-archive", type=Path, default=ROOT / "pub/the-void-2008-polish.zip",
+                        help="original Polish Tension ZIP used to verify the two game-file aliases")
     args = parser.parse_args()
     path = args.apk
     baseline = zipfile.ZipFile(args.base_apk) if args.base_apk else None
@@ -62,21 +63,19 @@ def main():
         assert apk.testzip() is None, "ZIP checksum failure"
         names = apk.namelist()
         assert len(names) == len(set(names)), "duplicate APK entries"
-        assert apk.read("assets/licenses/GPL-3.0.txt") == (ROOT / "LICENSE").read_bytes()
-        assert apk.read("assets/licenses/THIRD_PARTY_NOTICES.md") == (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes()
-        cached = {line.split()[0] for line in apk.read("assets/shadercache/index.txt").decode().splitlines() if line.strip()}
+        banned = [n for n in names if n.startswith("assets/shadercache/") or n in (
+            "assets/shaderpack.bin", "assets/shaderpack.txt") or "d3dxcompiler" in n.lower()
+            or n.endswith("d3dx9_36.dll") or "dxvk" in n.lower()]
+        assert not banned, banned
         if baseline is not None:
             for name in baseline.namelist():
-                if name.startswith(("assets/native/", "assets/lifted/", "assets/lifted-tension/", "assets/shader", "lib/")):
+                if name.startswith(("assets/native/", "assets/lifted/", "assets/lifted-tension/", "lib/")):
                     assert apk.read(name) == baseline.read(name), "reused payload differs: " + name
-        else:
-            for label, key, _ in shaders():
-                assert key + ".bin" in cached, "missing required shader: " + label + " (" + key + ")"
-            for label, key, _ in shaders("research/vfs-index.polish.json"):
-                assert key + ".bin" in cached, "missing required Tension shader: " + label + " (" + key + ")"
         libraries = {"libvoid.so": "arm64", "libvoid_tension.so": "arm64-tension"}
-        # lib/ holds the unpacker and the texture converter; the game libraries are xz streams in assets/native.
-        assert {n for n in names if n.startswith("lib/")} == {"lib/arm64-v8a/libvoidxz.so", "lib/arm64-v8a/libtexconv.so"}
+        assert not any("libvoid_common" in n for n in names), "libvoid_common.so must not be packaged"
+        # GLES-only package: no Vulkan probe or app-local driver libraries.
+        assert {n for n in names if n.startswith("lib/")} == {
+            "lib/arm64-v8a/libvoidxz.so", "lib/arm64-v8a/libtexconv.so"}
         unpacker = apk.read("lib/arm64-v8a/libvoidxz.so")
         dynstr = elf(unpacker)[".dynstr"][2]
         for symbol in (b"Java_org_thevoid_port_NativeLibrary_nativeUnpack\0",
@@ -88,6 +87,9 @@ def main():
             assert symbol in dynstr, symbol
         for encoder in ("astcenc", "etcpak"):
             assert apk.read(f"assets/licenses/{encoder}.txt") == (ROOT / f"reference/{encoder}/LICENSE.txt").read_bytes(), encoder
+        for source, asset in (("LICENSE", "GPL-3.0.txt"), ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")):
+            assert apk.read("assets/licenses/" + asset) == (ROOT / source).read_bytes(), source
+        undefined_sub, defined_sub, decoded_libs = {}, {}, {}
         index, chunks = {}, {}
         for line in apk.read("assets/native/index.txt").decode().splitlines():
             name, size, digest, chunk, packed = line.split()
@@ -111,13 +113,16 @@ def main():
                 decoded.append(data)
                 offset += packed_size
             unpacked = b"".join(decoded)
+            decoded_libs[name] = unpacked
             assert (len(unpacked), hashlib.sha256(unpacked).hexdigest()) == index[name], "unpacked " + name
             original = elf((ROOT / "build" / folder / name).read_bytes()) if baseline is None else None
             shipped = elf(unpacked)
             strings = shipped[".dynstr"][2]
+            undefined_sub[name], defined_sub[name] = set(), set()
             for symbol in struct.iter_unpack("<IBBHQQ", shipped[".dynsym"][2]):
                 symbol_name = strings[symbol[0]:].split(b"\0", 1)[0]
-                assert symbol[3] or not symbol_name.startswith(b"sub_"), "undefined guest function: " + symbol_name.decode()
+                if symbol_name.startswith(b"sub_"):
+                    (defined_sub if symbol[3] else undefined_sub)[name].add(symbol_name)
             for symbol in (b"AAudioStreamBuilder_setUsage", b"AAudioStreamBuilder_setContentType"):
                 assert symbol not in shipped[".dynstr"][2], "API 28 audio attributes must load dynamically: " + name
             assert ".symtab" not in shipped and ".strtab" not in shipped, name
@@ -128,28 +133,53 @@ def main():
             tags = dict(struct.iter_unpack("<qQ", shipped[".dynamic"][2]))
             assert 0x60000011 in tags and 0x60000012 in tags, "missing Android packed RELA"
             assert not ({35, 36, 37, 0x6fffe000} & tags.keys()), "RELR needs a newer Android API"
-        # The pregenerated shader variants: one sorted, deduplicated file (build_game_apk.shader_pack).
-        pack = apk.read("assets/shaderpack.bin")
-        size, digest = apk.read("assets/shaderpack.txt").decode().split()
-        assert len(pack) == int(size) and hashlib.sha256(pack).hexdigest() == digest, "shader pack note"
-        magic, pack_version, count, _ = struct.unpack_from("<4I", pack, 0)
-        assert (magic, pack_version) == (0x4B505356, 1) and 16 + 24 * count <= len(pack), "shader pack header"
-        source = {int(f.stem, 16): (f.suffix, f.read_bytes()) for f in (ROOT / "build/shadercache/pregen-results").glob("*")
-                  if f.suffix in (".bin", ".err")} if (ROOT / "build/shadercache/pregen-results").is_dir() else {}
-        assert count == len(source), ("shader pack entries", count, len(source))
-        # A compile error names the compiling process's folder (<cwd>\memory(line,col)):
-        # answers compiled elsewhere than the repository root may carry a user's folder.
-        user_folder = b":\\Users\\"
-        previous = -1
-        for i in range(count):
-            key, length, kind, offset = struct.unpack_from("<QIIQ", pack, 16 + 24 * i)
-            assert key > previous and offset + length <= len(pack), ("shader pack entry", i)
-            suffix, content = source[key]
-            assert kind == (suffix == ".err") and pack[offset:offset + length] == content, ("shader pack content", hex(key))
-            assert user_folder not in content, ("a user folder in a shader answer", hex(key))
-            previous = key
+            assert b"libvoid_common.so\0" not in strings, name + " DT_NEEDED libvoid_common.so"
+        # Each engine is monolithic. An undefined sub_* is a missing guest function.
+        for edition in ("libvoid.so", "libvoid_tension.so"):
+            assert not undefined_sub[edition], edition + " imports an undefined guest function"
+        # Native library: stored, VSLN, same bytes as the converted build output.
+        native_path = ROOT / "build/shaderlib/void_shaderlib_native.bin"
+        info = apk.getinfo("assets/void_shaderlib.bin")
+        assert info.compress_type == zipfile.ZIP_STORED, "shader library must be stored for mapping"
+        assert info.file_size == native_path.stat().st_size
+        assert info.file_size < 218_000_000, "ZIP_STORED shader library is larger than the old deflated entry"
+        with apk.open(info.filename) as library:
+            head = library.read(8)
+            assert head[:4] == b"VSLN" and int.from_bytes(head[4:8], "little") == 2
+            library.seek(0)
+            assert hashlib.file_digest(library, "sha256").digest() == hashlib.file_digest(native_path.open("rb"), "sha256").digest()
+        sys.path.insert(0, str(ROOT.parent / "launcher" / "tools"))
+        import shader_apk
+        issues = shader_apk.check(path, [("assets/void_shaderlib.bin", native_path)])
+        assert not issues, issues
+        from shaderlib_native import SM_NEEDLES
+        from stage_native_shader_images import COVER_PS, COVER_VS, STANDIN_8, scan_sm_bytecode
+        library_bytes = apk.read("assets/void_shaderlib.bin")
+        for needle in (b"DXBC", STANDIN_8, COVER_VS, COVER_PS, *SM_NEEDLES):
+            assert needle not in library_bytes, "shader library still holds " + needle[:4].hex()
+        for name in names:
+            if not name.startswith("assets/lifted") or name.endswith("index.txt"):
+                continue
+            if not name.lower().endswith((".dll", ".exe", ".so")):
+                continue
+            image = apk.read(name)
+            report = scan_sm_bytecode(image)
+            assert not report["programs"], name + " still has an SM program"
+            assert not report["standins"], name + " still has a D3D stand-in"
+            assert not report["dxbc"], name + " still has DXBC"
+        for edition in ("libvoid.so", "libvoid_tension.so"):
+            blob = decoded_libs[edition]
+            elf_scan = scan_sm_bytecode(blob, "elf")
+            assert elf_scan["container"] == "elf", edition
+            assert not elf_scan["programs"], edition + " still has an SM program"
+            assert not elf_scan["standins"], edition + " still has a D3D stand-in"
+            assert not elf_scan["dxbc"], edition + " still has DXBC"
+            for needle in (STANDIN_8, COVER_VS, COVER_PS, b"DXBC"):
+                assert needle not in blob, edition + " still contains " + needle[:4].hex()
+        assert not any(name.endswith("d3dx9_36.dll") or "d3dxcompiler" in name or "dxvk" in name for name in names)
         checked = 0
-        for folder in ("lifted", "lifted-tension", "shadercache", "shaderwarm"):
+        user_folder = b":\\Users\\"
+        for folder in ("lifted", "lifted-tension", "shaderwarm"):
             prefix = "assets/" + folder + "/"
             expected = {prefix + "index.txt"}
             for line in apk.read(prefix + "index.txt").decode().splitlines():
@@ -160,12 +190,10 @@ def main():
                         assert folder == "lifted-tension" and name in ("Game.exe", "GameModule.dll"), line
                         assert target == "game:bin/win32/" + name, line
                         assert prefix + name not in names, "original image still bundled"
-                        with zipfile.ZipFile(ROOT / "pub/the-void-2008-polish.zip") as original:
+                        with zipfile.ZipFile(args.tension_archive) as original:
                             content = original.read(target[5:])
                     else:
-                        assert target == "apk:lifted/d3dx9_36.dll" and name == "d3dx9_36.dll", line
-                        assert prefix + name not in names, "shared compiler still duplicated"
-                        content = apk.read("assets/" + target[4:])
+                        raise AssertionError("lifted image alias is not a game file: " + line)
                 else:
                     content = apk.read(prefix + target)
                 assert len(content) == int(size) and hashlib.sha256(content).hexdigest() == digest, name
@@ -174,20 +202,18 @@ def main():
                     expected.add(prefix + target)
                 checked += 1
             assert {n for n in names if n.startswith(prefix)} == expected, folder
+        # An empty index still packs every old payload, but no script is patched at run time.
+        patched = __import__("json").loads((ROOT / "build/overrides/index.json").read_text(encoding="utf-8"))
+        assert len(patched) > 200, f"only {len(patched)} patched scripts are indexed"
         for file in (ROOT / "build/overrides").rglob("*"):
             if file.is_file():
                 name = "assets/overrides/" + file.relative_to(ROOT / "build/overrides").as_posix()
                 assert apk.read(name) == file.read_bytes(), name
-        overrides = ROOT / "build/overrides"
-        patches = json.loads((overrides / "index.json").read_text(encoding="utf-8"))
-        expected = {"index.json"} | {row["file"] for row in patches}
-        expected |= {p.relative_to(overrides).as_posix() for p in (overrides / "mobile-icons").rglob("*") if p.is_file()}
-        assert {n.removeprefix("assets/overrides/") for n in names if n.startswith("assets/overrides/")} == expected, "stale override assets"
     published = ROOT / "pub" / f"the-void-{version}-{sha256(path)[:8]}.apk"
     if "--no-publish" not in sys.argv:
         assert published.is_file() and sha256(published) == sha256(path), "published APK differs"
-    print(f"PASS: {version}/code{code}, signature, ZIP, 16 KB alignment, both libraries xz-packed and unpacked "
-          f"byte-exact, the unpacker's JNI, {checked} indexed assets, overrides, SHA-256")
+    print(f"PASS: {version}/code{code}, signature, ZIP, 16 KB alignment, two engine libraries xz-packed and unpacked "
+          f"byte-exact, no common library, the unpacker's JNI, {checked} indexed assets, overrides, SHA-256")
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ def generate_fixture(project, keypass="android"):
 
 
 def main():
-    environment = {key: value for key, value in os.environ.items() if key not in ("VOID_SERIAL", "ANDROID_SERIAL")}
+    environment = {key: value for key, value in os.environ.items() if key != "VOID_SERIAL"}
     for flag in ("--install", "--push-lib"):
         stopped = subprocess.run([sys.executable, "-B", str(ROOT / "tools/build_game_apk.py"), flag],
                                  env=environment, capture_output=True, text=True)

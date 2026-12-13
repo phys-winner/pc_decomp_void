@@ -9,8 +9,11 @@
  * MojoShader path: targets rendered Y-flipped, D3D depth range, D3D9
  * half-pixel offset. */
 #include "d3d9_internal.h"
+#include "d3d9_ff.h"
 #include "shader_warm.h"
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 enum { IN_POS = 1, IN_POST = 2, IN_NORMAL = 4, IN_DIFFUSE = 8, IN_SPECULAR = 16 };
 enum { SAMPLER_2D, SAMPLER_CUBE, SAMPLER_3D };
@@ -60,6 +63,100 @@ static GLuint compile_ff(GLenum type, const char *src)
     return d3d_shader_compile_source(type, src);
 }
 
+/* VOID_FF_RUNTIME=1 is the only path that builds GLSL in process. */
+static int ff_runtime(void)
+{
+    const char *env = getenv("VOID_FF_RUNTIME");
+    return env && env[0] && strcmp(env, "0") != 0;
+}
+
+static void ff_mask_note(uint32_t raw, uint32_t chosen)
+{
+    static uint32_t logged[64];
+    static unsigned count;
+    for (unsigned i = 0; i < count; ++i) if (logged[i] == raw) return;
+    if (count < 64) logged[count++] = raw;
+    void_log("[ff] varying mask %08x is outside the fixed-function library; using %08x", raw, chosen);
+}
+
+static int ff_lib_pixel;
+static uint32_t ff_ps_mask, ff_lib_stages, ff_lib_cubes;
+static int ff_ps_from_vs;
+
+void d3d_ff_clear_library_pixel(void) { ff_lib_pixel = 0; }
+int d3d_ff_library_pixel(void) { return ff_lib_pixel; }
+void d3d_ff_library_samplers(uint32_t *stage_count, uint32_t *cube_mask)
+{
+    if (stage_count) *stage_count = ff_lib_stages;
+    if (cube_mask) *cube_mask = ff_lib_cubes;
+}
+
+static void ff_remember_pixel(const ff_fkey *k, uint32_t mask, int from_vs)
+{
+    ff_lib_pixel = 1;
+    ff_ps_mask = mask;
+    ff_ps_from_vs = from_vs;
+    ff_lib_stages = k->stage_count;
+    ff_lib_cubes = 0;
+    for (uint32_t s = 0; s < k->stage_count && s < 8; ++s)
+        if (k->sampler[s] == SAMPLER_CUBE) ff_lib_cubes |= 1u << s;
+}
+
+typedef struct { uint64_t key; GLuint gl; uint32_t id; } ff_lib_slot;
+static ff_lib_slot ff_lib[48];
+static uint32_t ff_lib_next = 1;
+
+static GLuint library_shader(uint64_t key, GLenum type, uint32_t *id)
+{
+    void_shader_view view;
+    GLuint gl;
+    for (int i = 0; i < 48; ++i) if (ff_lib[i].key == key && ff_lib[i].gl) {
+        if (id) *id = ff_lib[i].id;
+        return ff_lib[i].gl;
+    }
+    memset(&view, 0, sizeof view);
+    if (!void_shaderlib_find(key, 0, &view) || view.kind != VOID_SHADER_HIT || !view.glsl) {
+        static uint64_t seen[40];
+        static unsigned n;
+        for (unsigned i = 0; i < n; ++i) if (seen[i] == key) return 0;
+        if (n < 40) seen[n++] = key;
+        void_log("[ff] library has no shader %016llx", (unsigned long long)key);
+        return 0;
+    }
+    gl = compile_ff(type, view.glsl);
+    if (!gl) return 0;
+    for (int i = 0; i < 48; ++i) if (!ff_lib[i].gl) {
+        ff_lib[i].key = key;
+        ff_lib[i].gl = gl;
+        ff_lib[i].id = ff_lib_next++;
+        if (id) *id = ff_lib[i].id;
+        return gl;
+    }
+    if (id) *id = ff_lib_next++;
+    return gl;
+}
+
+static void upload_ff_ubos(d3d_device *d, int vertex, int pixel)
+{
+    static GLuint bufs[2];
+    if (!bufs[0]) glGenBuffers(2, bufs);
+    if (vertex) {
+        d3d_ff_vs_ubo u;
+        if (!d3d_ff_vk_vertex(d, &u)) return;
+        glBindBuffer(GL_UNIFORM_BUFFER, bufs[0]);
+        glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof u, &u, GL_DYNAMIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, bufs[0]);
+    }
+    if (pixel) {
+        d3d_ff_ps_ubo u;
+        d3d_ff_vk_pixel(d, ff_ps_mask, ff_ps_from_vs, &u);
+        glBindBuffer(GL_UNIFORM_BUFFER, bufs[1]);
+        glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof u, &u, GL_DYNAMIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 1, bufs[1]);
+    }
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+}
+
 static void mul(const float *a, const float *b, float *r)
 {
     for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
@@ -91,6 +188,19 @@ static uint32_t scan_varyings(const char *src, const char *qualifier, uint32_t *
         if (sscanf(p + strlen(pattern), "%u_%u", &usage, &index) == 2) list[count++] = usage << 8 | index;
     }
     return count;
+}
+
+uint32_t d3d_ff_varying_mask(const char *source, const char *qualifier)
+{
+    uint32_t varyings[32], mask = 0;
+    uint32_t count = scan_varyings(source, qualifier, varyings, 32);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t usage = varyings[i] >> 8, index = varyings[i] & 0xff;
+        if (usage == 10 && index < 2) mask |= 1u << index;
+        else if (usage == 5 && index < 8) mask |= 4u << index;
+        else mask |= D3D_FF_OTHER_VARYING;
+    }
+    return mask;
 }
 
 /* ------------------------------------------------------- vertex half */
@@ -257,11 +367,22 @@ static ff_vs *vertex_half(const ff_vkey *k)
     ff_vs *v = (ff_vs *)calloc(1, sizeof *v);
     v->key = *k;
     v->gl = gl;
-    v->id = next_id++;
+    v->id = 0x80000000u | next_id++;
     v->next = vs_cache;
     vs_cache = v;
-    void_log("[ff] vertex half %u: inputs %X lighting %u lights %u outputs %u", v->id, k->inputs, k->lighting,
-        k->lights, k->output_count);
+    uint64_t hash = void_shader_fnv(VOID_FNV_OFFSET, k, sizeof *k);
+    void_log("[ff] vertex half %u key %016llx: inputs %X bgra %X lighting %u lights %u vertex_diffuse %u",
+        v->id, (unsigned long long)hash, k->inputs, k->bgra, k->lighting, k->lights, k->diffuse_from_vertex);
+    for (uint32_t i = 0; i < k->output_count; ++i) {
+        uint32_t usage = k->outputs[i] >> 8, index = k->outputs[i] & 0xff;
+        if (usage == 5 && index < 8) {
+            uint32_t set = k->tc_set[index];
+            void_log("[ff] vertex half %u: texcoord %u set %u components %u mode %u transform %03X",
+                v->id, index, set, k->tex_dims[set], k->tc_mode[index], k->tc_flags[index]);
+        } else {
+            void_log("[ff] vertex half %u: output %u/%u", v->id, usage, index);
+        }
+    }
     return v;
 }
 
@@ -393,10 +514,17 @@ static ff_fs *pixel_half(const ff_fkey *k)
     ff_fs *f = (ff_fs *)calloc(1, sizeof *f);
     f->key = *k;
     f->gl = gl;
-    f->id = next_id++;
+    f->id = 0x80000000u | next_id++;
     f->next = fs_cache;
     fs_cache = f;
-    void_log("[ff] pixel half %u: stages %u available %X", f->id, k->stage_count, k->available);
+    uint64_t hash = void_shader_fnv(VOID_FNV_OFFSET, k, sizeof *k);
+    void_log("[ff] pixel half %u key %016llx: stages %u available %X specular %u",
+        f->id, (unsigned long long)hash, k->stage_count, k->available, k->specular);
+    for (uint32_t i = 0; i < k->stage_count; ++i) {
+        const uint32_t *s = k->stages[i];
+        void_log("[ff] pixel half %u: stage %u color %u:%02X:%02X alpha %u:%02X:%02X sampler %u project %u",
+            f->id, i, s[0], s[1], s[2], s[3], s[4], s[5], k->sampler[i], k->project[i]);
+    }
     return f;
 }
 
@@ -422,10 +550,16 @@ static ff_locs *locations(GLuint program)
     l->alpha_func = glGetUniformLocation(program, "vpAlphaFunc");
     l->alpha_ref = glGetUniformLocation(program, "vpAlphaRef");
     for (int s = 0; s < 8; ++s) {
-        char name[8];
+        char name[16];
         snprintf(name, sizeof name, "ff_s%d", s);
         GLint loc = glGetUniformLocation(program, name);
         if (loc >= 0) glUniform1i(loc, s);
+        snprintf(name, sizeof name, "tex2d%d", s);
+        loc = glGetUniformLocation(program, name);
+        if (loc >= 0) glUniform1i(loc, s);
+        snprintf(name, sizeof name, "texcube%d", s);
+        loc = glGetUniformLocation(program, name);
+        if (loc >= 0) glUniform1i(loc, s + 8);
     }
     l->next = *slot;
     *slot = l;
@@ -441,6 +575,30 @@ void d3d_ff_forget_program(GLuint program)
         *link = l->next;
         free(l);
         return;
+    }
+}
+
+static void color_rgba(uint32_t color, float out[4])
+{
+    out[0] = ((color >> 16) & 255) / 255.0f;
+    out[1] = ((color >> 8) & 255) / 255.0f;
+    out[2] = (color & 255) / 255.0f;
+    out[3] = (color >> 24) / 255.0f;
+}
+
+static void vertex_lights(const d3d_state *st, float dirs[32], float diffuse[32])
+{
+    int n = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (!st->light_enable[i]) continue;
+        /* D3DLIGHT9: Type, Diffuse[4], Specular[4], Ambient[4], Position[3], Direction[3], ... */
+        const float *lt = st->lights[i];
+        memcpy(&diffuse[4 * n], &lt[1], 16);
+        float v[3] = {0};
+        for (int c = 0; c < 3; ++c) for (int r = 0; r < 3; ++r) v[c] += lt[16 + r] * st->transforms[2][r * 4 + c];
+        float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        for (int c = 0; c < 3; ++c) dirs[4 * n + c] = len > 0 ? v[c] / len : 0;
+        ++n;
     }
 }
 
@@ -461,22 +619,11 @@ static void vertex_uniforms(d3d_device *d, const ff_locs *l)
     if (l->material >= 0) {
         /* D3DMATERIAL9: Diffuse, Ambient, Specular, Emissive (then Power). */
         glUniform4fv(l->material, 4, d->st.material);
-        uint32_t amb = d->st.rs[139];
-        if (l->ambient >= 0) glUniform4f(l->ambient, ((amb >> 16) & 255) / 255.0f, ((amb >> 8) & 255) / 255.0f,
-            (amb & 255) / 255.0f, (amb >> 24) / 255.0f);
+        float ambient[4];
+        color_rgba(d->st.rs[139], ambient);
+        if (l->ambient >= 0) glUniform4fv(l->ambient, 1, ambient);
         float dirs[32] = {0}, diffuse[32] = {0};
-        int n = 0;
-        for (int i = 0; i < 8 && n < 8; ++i) {
-            if (!d->st.light_enable[i]) continue;
-            /* D3DLIGHT9: Type, Diffuse[4], Specular[4], Ambient[4], Position[3], Direction[3], ... */
-            const float *lt = d->st.lights[i];
-            memcpy(&diffuse[4 * n], &lt[1], 16);
-            float dir[4] = { lt[16], lt[17], lt[18], 0.0f }, v[4] = {0};
-            for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) v[c] += dir[r] * d->st.transforms[2][r * 4 + c];
-            float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-            for (int c = 0; c < 3; ++c) dirs[4 * n + c] = len > 0 ? v[c] / len : 0;
-            ++n;
-        }
+        vertex_lights(&d->st, dirs, diffuse);
         if (l->light_dir >= 0) glUniform4fv(l->light_dir, 8, dirs);
         if (l->light_diffuse >= 0) glUniform4fv(l->light_diffuse, 8, diffuse);
     }
@@ -484,12 +631,68 @@ static void vertex_uniforms(d3d_device *d, const ff_locs *l)
 
 static void pixel_uniforms(d3d_device *d, const ff_locs *l, int alpha_test)
 {
-    uint32_t tf = d->st.rs[60];                                    /* D3DRS_TEXTUREFACTOR */
-    if (l->tfactor >= 0) glUniform4f(l->tfactor, ((tf >> 16) & 255) / 255.0f, ((tf >> 8) & 255) / 255.0f,
-        (tf & 255) / 255.0f, (tf >> 24) / 255.0f);
+    if (l->tfactor >= 0) {
+        float tf[4];
+        color_rgba(d->st.rs[60], tf);
+        glUniform4fv(l->tfactor, 1, tf);
+    }
     if (alpha_test) {
         if (l->alpha_func >= 0) glUniform1i(l->alpha_func, d->st.rs[15] ? (int)d->st.rs[25] : 8);
         if (l->alpha_ref >= 0) glUniform1f(l->alpha_ref, (float)(d->st.rs[24] & 0xFF));
+    }
+}
+
+_Static_assert(sizeof(d3d_ff_vs_ubo) == 1152, "fixed vertex std140 size");
+_Static_assert(sizeof(d3d_ff_ps_ubo) == 288, "fixed fragment std140 size");
+
+int d3d_ff_vk_vertex(d3d_device *d, d3d_ff_vs_ubo *out)
+{
+    static const uint32_t texcoords[] = {0x500, 0x501, 0x502, 0x503, 0x504, 0x505, 0x506, 0x507};
+    ff_vkey k;
+    if (!vertex_key(d, &k, texcoords, 8)) return 0;
+    const d3d_state *st = &d->st;
+    memset(out, 0, sizeof *out);
+    mul(st->transforms[256], st->transforms[2], out->world_view);
+    mul(out->world_view, st->transforms[3], out->wvp);
+    for (int i = 0; i < 4; ++i) out->viewport[i] = (float)st->viewport[i];
+    for (int i = 0; i < 2; ++i) {
+        if (out->viewport[i + 2] > 0) out->half_pixel[i] = 1.0f / out->viewport[i + 2];
+        else out->viewport[i + 2] = 1.0f;
+    }
+    out->state[0] = d3d_ff_vertex_state0(k.inputs, k.bgra);
+    out->state[1] = k.lighting;
+    out->state[2] = k.lights;
+    out->state[3] = k.diffuse_from_vertex;
+    if (k.lighting) {
+        memcpy(out->material, st->material, sizeof out->material);
+        color_rgba(st->rs[139], out->ambient);
+        vertex_lights(st, out->light_dir, out->light_diffuse);
+    }
+    for (int i = 0; i < 8; ++i) {
+        out->texcoord[i][0] = k.tc_set[i];
+        out->texcoord[i][1] = k.tc_mode[i];
+        out->texcoord[i][2] = k.tc_flags[i];
+        out->texcoord[i][3] = k.tex_dims[k.tc_set[i]];
+        if (k.tc_flags[i]) memcpy(out->tex_matrix[i], st->transforms[16 + i], sizeof out->tex_matrix[i]);
+    }
+    return 1;
+}
+
+void d3d_ff_vk_pixel(d3d_device *d, uint32_t available, int vertex_shader_set, d3d_ff_ps_ubo *out)
+{
+    ff_fkey k;
+    pixel_key(d, &k, available, vertex_shader_set);
+    memset(out, 0, sizeof *out);
+    color_rgba(d->st.rs[60], out->tfactor);
+    out->state[0] = k.stage_count;
+    out->state[1] = k.specular;
+    out->state[2] = d->st.rs[15] ? d->st.rs[25] : 8;
+    out->state[3] = d->st.rs[24] & 255u;
+    for (uint32_t i = 0; i < k.stage_count; ++i) {
+        memcpy(out->color[i], k.stages[i], 3 * sizeof(uint32_t));
+        memcpy(out->alpha[i], k.stages[i] + 3, 3 * sizeof(uint32_t));
+        out->color[i][3] = d->st.textures[i] ? k.sampler[i] : SAMPLER_3D;
+        out->alpha[i][3] = k.project[i];
     }
 }
 
@@ -515,6 +718,43 @@ int d3d_ff_bind(d3d_device *d, int *attr_count, int *usage, int *index, uint32_t
     ff_fkey fk;
     pixel_key(d, &fk, 0, 0);
     uint32_t outputs[10], count = 0, available = 3;
+    if (!ff_runtime()) {
+        ff_vkey vk;
+        uint32_t vid = 0, fid = 0;
+        GLuint vgl, fgl;
+        ff_prog *p;
+        for (uint32_t s = 0; s < fk.stage_count; ++s) available |= 4u << s;
+        {
+            int changed = 0;
+            uint32_t raw_mask = available;
+            available = d3d_ff_mask_prebuilt(raw_mask, &changed);
+            if (changed) ff_mask_note(raw_mask, available);
+        }
+        outputs[count++] = 10u << 8; outputs[count++] = 10u << 8 | 1u;
+        for (uint32_t s = 0; s < fk.stage_count; ++s) outputs[count++] = 5u << 8 | s;
+        if (!vertex_key(d, &vk, outputs, count)) return 0;
+        vgl = library_shader(VOID_FF_VS_KEY, GL_VERTEX_SHADER, &vid);
+        fgl = vgl ? library_shader(VOID_FF_PS_BASE + available, GL_FRAGMENT_SHADER, &fid) : 0;
+        if (!fgl) return 0;
+        ff_remember_pixel(&fk, available, 0);
+        p = prog_cache;
+        while (p && !(p->vid == vid && p->fid == fid)) p = p->next;
+        if (!p) {
+            GLuint gl = d3d_warm_program(vgl, fgl, 0, NULL);
+            if (!gl) return 0;
+            p = (ff_prog *)calloc(1, sizeof *p);
+            p->vid = vid; p->fid = fid; p->gl = gl;
+            p->next = prog_cache;
+            prog_cache = p;
+        }
+        d3d_shader_forget_current();
+        glUseProgram(p->gl);
+        locations(p->gl);
+        upload_ff_ubos(d, 1, 1);
+        d3d_ff_attributes(attr_count, usage, index);
+        *stage_mask = (1u << fk.stage_count) - 1u;
+        return 1;
+    }
     outputs[count++] = 10u << 8; outputs[count++] = 10u << 8 | 1u;
     for (uint32_t s = 0; s < fk.stage_count; ++s) { outputs[count++] = 5u << 8 | s; available |= 4u << s; }
     ff_vkey vk;
@@ -552,7 +792,15 @@ GLuint d3d_ff_vertex_stage(d3d_device *d, const char *ps_source, uint32_t *id)
     uint32_t count = scan_varyings(ps_source, "in", outputs, 16);
     ff_vkey vk;
     *id = 0;
+    ff_lib_pixel = 0;
     if (!vertex_key(d, &vk, outputs, count)) return 0;
+    if (!ff_runtime()) {
+        uint32_t mask = d3d_ff_varying_mask(ps_source, "in");
+        int changed = 0;
+        uint32_t chosen = d3d_ff_mask_prebuilt(mask, &changed);
+        if (changed) ff_mask_note(mask, chosen);
+        return library_shader(VOID_FF_VS_KEY, GL_VERTEX_SHADER, id);
+    }
     ff_vs *v = vertex_half(&vk);
     if (!v) return 0;
     *id = v->id;
@@ -562,12 +810,20 @@ GLuint d3d_ff_vertex_stage(d3d_device *d, const char *ps_source, uint32_t *id)
 /* A pixel half fed by the vertex shader whose GLSL is `vs_source`. */
 GLuint d3d_ff_pixel_stage(d3d_device *d, const char *vs_source, uint32_t *id, uint32_t *stage_mask)
 {
-    uint32_t outputs[32];
-    uint32_t count = scan_varyings(vs_source, "out", outputs, 32), available = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t usage = outputs[i] >> 8, index = outputs[i] & 0xFF;
-        if (usage == 10 && index < 2) available |= 1u << index;
-        else if (usage == 5 && index < 8) available |= 4u << index;
+    uint32_t raw = d3d_ff_varying_mask(vs_source, "out");
+    uint32_t available = raw & D3D_FF_VARYINGS;
+    if (!ff_runtime()) {
+        ff_fkey fk;
+        *id = 0;
+        {
+            int changed = 0;
+            available = d3d_ff_mask_prebuilt(raw, &changed);
+            if (changed) ff_mask_note(raw, available);
+        }
+        pixel_key(d, &fk, available, 1);
+        ff_remember_pixel(&fk, available, 1);
+        *stage_mask = (1u << fk.stage_count) - 1u;
+        return library_shader(VOID_FF_PS_BASE + available, GL_FRAGMENT_SHADER, id);
     }
     ff_fkey fk;
     pixel_key(d, &fk, available, 1);
@@ -583,6 +839,10 @@ GLuint d3d_ff_pixel_stage(d3d_device *d, const char *vs_source, uint32_t *id, ui
 void d3d_ff_uniforms(d3d_device *d, GLuint program, int vertex, int pixel)
 {
     const ff_locs *l = locations(program);
+    if (!ff_runtime()) {
+        upload_ff_ubos(d, vertex, pixel);
+        return;
+    }
     if (vertex) vertex_uniforms(d, l);
     if (pixel) pixel_uniforms(d, l, 0);
 }

@@ -492,8 +492,8 @@ public final class Launcher extends Activity {
      * which the game's options change too); the layer's preference makes
      * the copy's first value. */
     private File gameSettings() {
-        File selected = new File(game != null ? game : base, "userdata/overrides/settings.xml");
-        return selected.isFile() ? selected : new File(base, "userdata/overrides/settings.xml");
+        File inside = new File(game != null ? game : base, "userdata/overrides/settings.xml");   /* not moved yet */
+        return inside.isFile() ? inside : new File(Layout.profile(base, game != null && Layout.isTension(game), null), "overrides/settings.xml");
     }
 
     private boolean skipIntro() {
@@ -1346,10 +1346,10 @@ public final class Launcher extends Activity {
      *  refresh rates (Settings.fpsLimit; GameActivity asks the display for it). */
     private View fpsRow() {
         int[] rates = Settings.refreshRates(getWindowManager().getDefaultDisplay());
-        int fastest = rates.length > 0 ? rates[0] : 60;
+        int fastest = rates[rates.length - 1];
+        settings.fpsLimit = Settings.selectLimit(rates, settings.fpsLimit);
         List<Integer> values = new ArrayList<>();
-        values.add(0);
-        for (int r : rates) if (r < fastest && r >= 30) values.add(r);
+        for (int r : rates) values.add(r);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(6), 0, dp(6));
@@ -1370,17 +1370,20 @@ public final class Launcher extends Activity {
             }
             dialog().setTitle(text(T_FPS)).setSingleChoiceItems(names, checked, (d, which) -> {
                 settings.fpsLimit = values.get(which);
+                org.thevoid.port.launcher.FpsOption.save(this, settings.fpsLimit);
                 settings.save();
                 value.setText(fpsName(settings.fpsLimit, fastest));
                 android.util.Log.i("TheVoid", "launcher: frame limit " + settings.fpsLimit);
                 d.dismiss();
+                CharSequence warning = new LauncherHooks().optionWarning(this, "fps_limit", Integer.toString(settings.fpsLimit));
+                if (warning != null) dialog().setMessage(warning).setPositiveButton(android.R.string.ok, null).show();
             }).setNegativeButton(android.R.string.cancel, null).show();
         });
         return row;
     }
 
     private static String fpsName(int hz, int fastest) {
-        return hz > 0 && hz < fastest ? fmt(T_FPS_VALUE, hz) : fmt(T_FPS_NONE, fastest);
+        return fmt(T_FPS_VALUE, hz);
     }
 
     /** A label and a drawn switch, as the layer's (the platform's is near invisible on black). */

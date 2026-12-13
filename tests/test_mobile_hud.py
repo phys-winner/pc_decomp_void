@@ -6,7 +6,7 @@ import subprocess
 from test_touch_controls import method
 
 ROOT = Path(__file__).resolve().parents[1]
-JAVA = Path(os.environ.get("JAVA_HOME", "")) / "bin"
+JAVA = Path(os.environ.get("JAVA_HOME", r"C:\Portable\jdk-24.0.1")) / "bin"
 OUT = ROOT / "build/mobile-hud-test"
 OUT.mkdir(parents=True, exist_ok=True)
 source = (ROOT / "android/app/src/org/thevoid/port/Controls.java").read_text(encoding="utf-8")

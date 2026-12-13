@@ -168,6 +168,13 @@ TEXTS["pl"] = {'tab': 'Dodatkowe',
  'gyro_invert_v': 'Odwróć pion żyroskopu'}
 assert TEXTS["pl"].keys() == TEXTS["en"].keys()
 
+for lang, text in {"en": "Frame limit", "ru": "Ограничение FPS",
+                   "de": "Bildratenlimit", "pl": "Limit klatek"}.items():
+    TEXTS[lang]["fps"] = text
+
+FPS_CHOICES = [20, 24, 25, 30, 40, 45, 48, 50, 60, 72, 75, 80, 90, 100, 120, 144, 165, 180, 240]
+
+
 
 class Slider:
     """A title, a slider and its value. kind "range": lo..hi in steps (an
@@ -208,7 +215,9 @@ def pages(t):
     first = (
         [Slider("PortRenderScale", t["render"], 100, lo=50, hi=150, step=10, suffix=" %"),
          Slider("PortUIScale", t["ui"], 100, lo=70, hi=150, step=10, suffix=" %"),
-         Slider("PortHDR", t["hdr"], 2, kind="list", values=[0, 1, 2], names=[t["off"], t["simple"], t["full"]])],
+         Slider("PortHDR", t["hdr"], 2, kind="list", values=[0, 1, 2], names=[t["off"], t["simple"], t["full"]]),
+         Slider("PortFPSLimit", t["fps"], 60, kind="list", values=FPS_CHOICES,
+                names=[f"{v} FPS" for v in FPS_CHOICES])],
         [Slider("PortAnisotropy", t["aniso"], 4, kind="list", values=[0, 2, 4, 8, 16],
                 names=[t["off"], "2x", "4x", "8x", "16x"]),
          Slider("PortLightmapQuality", t["light"], 0, kind="list", values=[2, 1, 0],
@@ -803,6 +812,14 @@ def build_apply(module, page, texts):
                     a.label(f"r{index}_n")
                     a.clear(1, 2)
             else:
+                if row.key == "PortSoundRate":
+                    a.setting(6, "PortSound44Only", "asInt")
+                    a.emit(55, 6, f"c{row.check}_quality_choice")
+                    a.clear(6)
+                    a.store_text(row.key, row.on)
+                    a.emit(54, 0, f"c{row.check}_d")
+                    a.label(f"c{row.check}_quality_choice")
+                    a.clear(6)
                 a.get_check(1, row.check)
                 a.emit(56, 1, f"c{row.check}_on")
                 a.clear(1)
@@ -901,7 +918,11 @@ def build_click(module, s, page, ctors, contexts):
                 a.emit(46, 2)
                 a.emit(55, 2, f"n{index}")
 
-                def toggled(index=index):
+                def toggled(index=index, high_quality=row.key == "PortSoundRate"):
+                    if high_quality:
+                        a.setting(6, "PortSound44Only", "asInt")
+                        a.emit(56, 6, f"t{index}_force_high")
+                        a.clear(6)
                     a.get_check(6, index)
                     a.boolean(6, 6, f"t{index}")
                     # boolean() gives r6 = checked: the toggle is its negation
@@ -911,6 +932,11 @@ def build_click(module, s, page, ctors, contexts):
                     a.label(f"t{index}_was_off")
                     a.emit(0, 6, 1)
                     a.label(f"t{index}_set")
+                    if high_quality:
+                        a.emit(54, 0, f"t{index}_quality_done")
+                        a.label(f"t{index}_force_high")
+                        a.emit(0, 6, 1)
+                        a.label(f"t{index}_quality_done")
                 a.set_check(index, toggled)
                 a.emit(54, 0, "apply")
                 a.label(f"n{index}")

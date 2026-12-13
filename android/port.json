@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "app": {
+    "performanceHud": true,
+    "keepOnReplace": ["userdata*", "game", "game-*", "TheVoid*", "Documents", "Screenshots"],
     "label": "The Void",
     "title": "The Void / Tension",
     "subtitle": {
@@ -37,17 +39,25 @@
   "distributions": [
     {
       "id": "void",
+      "textureFormats": [
+        "DXT1",
+        "DXT3",
+        "DXT5"
+      ],
       "title": "The Void — 2009",
       "activity": "org.thevoid.port.GameActivity",
-      "intro": { "default": false },
+      "intro": {
+        "default": false
+      },
       "renderers": [
         "gles"
       ],
       "parts": [
         {
           "id": "game",
-          "folder": "{storage}",
+          "folder": "{storage}/game",
           "marker": "data/info.xml",
+          "identity": {"path": "data/info.xml", "excludes": "EngTitle=\"Tension\""},
           "required": [
             "data/info.xml",
             "data/fsystems.xml",
@@ -77,9 +87,16 @@
     },
     {
       "id": "tension",
+      "textureFormats": [
+        "DXT1",
+        "DXT3",
+        "DXT5"
+      ],
       "title": "Tension — 2008",
       "activity": "org.thevoid.port.TensionActivity",
-      "intro": { "default": false },
+      "intro": {
+        "default": false
+      },
       "renderers": [
         "gles"
       ],
@@ -88,6 +105,7 @@
           "id": "game",
           "folder": "{storage}/game-tension",
           "marker": "data/info.xml",
+          "identity": {"path": "data/info.xml", "contains": "EngTitle=\"Tension\""},
           "required": [
             "data/info.xml",
             "data/fsystems.xml",
@@ -124,11 +142,54 @@
       {
         "id": "gles",
         "kind": "gles",
-        "title": "OpenGL ES 3.2"
+        "gles": "3.2",
+        "textureCache": "read",
+        "title": "OpenGL ES",
+        "description": {
+          "en": "The port's OpenGL ES 3.2 renderer with prebuilt GLSL ES shaders",
+          "ru": "Рендерер порта на OpenGL ES 3.2 с готовыми шейдерами GLSL ES",
+          "de": "OpenGL-ES-3.2-Renderer des Ports mit vorgefertigten GLSL-ES-Shadern",
+          "pl": "Renderer portu OpenGL ES 3.2 z gotowymi shaderami GLSL ES"
+        }
       }
     ]
   },
   "options": [
+    {
+      "key": "adpf",
+      "type": "bool",
+      "default": "1",
+      "title": {
+        "en": "Performance hints (ADPF)",
+        "ru": "Подсказки производительности (ADPF)",
+        "de": "Leistungshinweise (ADPF)",
+        "pl": "Wskazówki wydajności (ADPF)"
+      },
+      "hint": {
+        "en": "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.",
+        "ru": "Передаёт Android время работы кадра через ADPF на поддерживаемых устройствах. Выключите при перегреве или нестабильном времени кадров. Применяется при следующем запуске игры.",
+        "de": "Meldet die Bildarbeitszeit an Android auf unterstützten Geräten. Bei Überhitzung oder unruhigen Bildzeiten ausschalten. Gilt ab dem nächsten Spielstart.",
+        "pl": "Przekazuje Androidowi czas pracy klatki na obsługiwanych urządzeniach. Wyłącz przy przegrzewaniu lub niestabilnym czasie klatek. Działa od następnego uruchomienia gry."
+      }
+    },
+    {
+      "key": "gpu_workarounds",
+      "type": "bool",
+      "default": "1",
+      "rendererSetting": true,
+      "title": {
+        "en": "Fixes for known driver problems",
+        "ru": "Обходы известных проблем драйверов",
+        "de": "Korrekturen für bekannte Treiberprobleme",
+        "pl": "Poprawki znanych problemów sterowników"
+      },
+      "hint": {
+        "en": "Always applied: full-precision pixel shaders (mobile GPUs broke the lighting at medium precision), mip levels of render targets rebuilt after drawing (HDR), anisotropic filtering only where the driver has it (Mali-T830). Applies on the next game start.",
+        "ru": "Всегда включено: пиксельные шейдеры полной точности (на средней точности мобильные GPU ломали освещение), пересборка mip-уровней целей рендера после отрисовки (HDR), анизотропная фильтрация только при поддержке драйвером (Mali-T830). Применяется при следующем запуске игры.",
+        "de": "Immer aktiv: Pixel-Shader mit voller Genauigkeit (mittlere Genauigkeit zerstörte auf mobilen GPUs die Beleuchtung), Mip-Stufen von Renderzielen werden nach dem Zeichnen neu erzeugt (HDR), anisotrope Filterung nur mit Treiberunterstützung (Mali-T830). Gilt ab dem nächsten Spielstart.",
+        "pl": "Zawsze włączone: shadery pikseli pełnej precyzji (średnia precyzja psuła oświetlenie na mobilnych GPU), poziomy mip celów renderowania odtwarzane po rysowaniu (HDR), filtrowanie anizotropowe tylko gdy sterownik je ma (Mali-T830). Zacznie działać po następnym uruchomieniu gry."
+      }
+    },
     {
       "key": "large_address_aware",
       "type": "bool",
@@ -145,7 +206,7 @@
     {
       "key": "fps_limit",
       "type": "choice",
-      "default": "0",
+      "default": "60",
       "title": {
         "en": "Frame limit",
         "ru": "Ограничение FPS",
@@ -154,35 +215,98 @@
       },
       "choices": [
         {
-          "value": "0",
-          "title": {
-            "en": "Display maximum",
-            "ru": "Максимум экрана",
-            "de": "Displaymaximum",
-            "pl": "Maksimum ekranu"
-          }
+          "value": "20",
+          "title": "20 FPS"
+        },
+        {
+          "value": "24",
+          "title": "24 FPS"
+        },
+        {
+          "value": "25",
+          "title": "25 FPS"
         },
         {
           "value": "30",
           "title": "30 FPS"
         },
         {
+          "value": "40",
+          "title": "40 FPS"
+        },
+        {
+          "value": "45",
+          "title": "45 FPS"
+        },
+        {
+          "value": "48",
+          "title": "48 FPS"
+        },
+        {
+          "value": "50",
+          "title": "50 FPS"
+        },
+        {
           "value": "60",
           "title": "60 FPS"
+        },
+        {
+          "value": "72",
+          "title": "72 FPS"
+        },
+        {
+          "value": "75",
+          "title": "75 FPS"
+        },
+        {
+          "value": "80",
+          "title": "80 FPS"
         },
         {
           "value": "90",
           "title": "90 FPS"
         },
         {
+          "value": "100",
+          "title": "100 FPS"
+        },
+        {
           "value": "120",
           "title": "120 FPS"
+        },
+        {
+          "value": "144",
+          "title": "144 FPS"
+        },
+        {
+          "value": "165",
+          "title": "165 FPS"
+        },
+        {
+          "value": "180",
+          "title": "180 FPS"
+        },
+        {
+          "value": "240",
+          "title": "240 FPS"
         }
       ]
     }
   ],
   "textures": {
-    "backend": "org.thevoid.port.LauncherTextures"
+    "backend": "org.thevoid.port.LauncherTextures",
+    "formats": [
+      "DXT1",
+      "DXT3",
+      "DXT5"
+    ],
+    "etc2Formats": [
+      "ETC2_RGB",
+      "ETC2_RGBA"
+    ],
+    "astcFormats": [
+      "ASTC_4x4"
+    ]
   },
   "hints": {
     "options": {

@@ -7,9 +7,19 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from gscript_binary import Module
-from patch_options import Asm, DESIGN_WIDTH, LEFT_X, RIGHT_X, Slider, TEXTS, function, menu_scale_slot, pages, patch_options
+from patch_options import Asm, DESIGN_WIDTH, LEFT_X, RIGHT_X, FPS_CHOICES, Slider, TEXTS, function, menu_scale_slot, pages, patch_options
 from patch_scripts import read_entry
 from test_touch_native import VM
+
+# The offline page and launcher must offer the same candidates in every language.
+import json
+spec = json.loads((ROOT / 'android/port.json').read_text(encoding='utf-8'))
+launcher = next(option for option in spec['options'] if option['key'] == 'fps_limit')
+for language, texts in TEXTS.items():
+    fps = next(row for page in pages(texts) for column in page for row in column if row.key == 'PortFPSLimit')
+    assert fps.default == 60 and fps.values == FPS_CHOICES
+    assert [int(choice['value']) for choice in launcher['choices']] == fps.values
+    assert fps.title and len(fps.names) == len(fps.values), language
 
 fonts = {}
 
@@ -29,6 +39,19 @@ for index, legacy in (('research/vfs-index.json', False), ('research/vfs-index.p
     raw = read_entry(index, 'Scripts\\ui\\main_menu.bin')
     original, module = Module(raw, legacy=legacy), Module(raw, legacy=legacy)
     info = patch_options(module, 'pl' if legacy else 'en')
+    # Execute the page's actual apply function at every FPS slider position.
+    for position, expected in enumerate(FPS_CHOICES):
+        saved = {'PortSound44Only': {'asInt': 0}}
+        labels = []
+        def control(name, *args):
+            if name == 'getSliderValue': return position / (len(FPS_CHOICES) - 1)
+            if name == 'getCheckBoxState': return False
+            if name == 'setLabelText': labels.append(args[1]); return None
+            raise AssertionError(name)
+        VM(module, {11 if legacy else 17: {'call': control}},
+           {'Settings': saved, 'saveSettings': lambda: None}).run(int(info['applies'][0], 16))
+        assert saved['PortFPSLimit'] == str(expected), (legacy, position, saved)
+        assert f'{expected} FPS' in labels
     slot = menu_scale_slot(original)
     for height in (360, 450, 540, 771, 1080, 1542):
         for aspect in (4 / 3, 1680 / 1264, 16 / 10, 16 / 9, 20 / 9):

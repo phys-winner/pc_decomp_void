@@ -77,6 +77,9 @@ static void void_touch_harvest_stop(void) {}
 static void sub_1017E0F0_lifted(void) {unknown_commands++;}
 static int brush_colour=-1;
 static int body_transfer_colour=-1;
+static int boot_location=-1;
+static int world_commands_live;
+static int boot_cursor;
 static uint32_t console_object;
 static uint64_t cancel_until;
 static uint64_t now_ns=1;
@@ -92,14 +95,18 @@ static void execute_command(uint32_t console,const char *text) {
     strcpy(executed[executed_count++],text);
 }
 static int void_vm_writable(uint32_t p,uint32_t n) {return p && p+n<=sizeof memory;}
-static int void_vm_readable(uint32_t p,uint32_t n) {return void_vm_writable(p,n);}
+static int void_vm_readable(uint32_t p,uint32_t n) {
+    /* Tension accepts any Engine entry; the probe has no guest image for it. */
+    if (p == 0x110F0370u && n <= 4) return 1;
+    return void_vm_writable(p,n);
+}
 static void void_input_key(unsigned key,int down) {keys[key]=down; presses[key]++;}
 static void sub_101C61C0_lifted(void) {
     memcpy(observed,GPTR(MEM32(g_esp+4)),sizeof observed); g_esp+=8;
 }
 static void near(float x,float y) {assert(fabsf(x-y)<.0001f);}
 '''
-    for name in ('void_touch_movement', 'void_touch_gameplay_options', 'void_touch_console', 'sub_101C61C0', 'console_candidate', 'console_usable', 'void_touch_commands_pump', 'void_touch_body_amounts', 'void_touch_body_details', 'void_touch_body_stat_name', 'void_touch_hint_texts', 'void_touch_brush_colour', 'void_touch_body_transfer_colour', 'void_touch_zone_labels', 'sub_1017E0F0'):
+    for name in ('void_touch_movement', 'void_touch_gameplay_options', 'void_touch_console', 'sub_101C61C0', 'console_candidate', 'console_usable', 'command_is_go', 'void_touch_commands_pump', 'void_touch_body_amounts', 'void_touch_body_details', 'void_touch_body_stat_name', 'void_touch_hint_texts', 'void_touch_brush_colour', 'void_touch_body_transfer_colour', 'void_touch_zone_labels', 'sub_1017E0F0'):
         code += function(source, name) + '\n'
     script = (ROOT / 'android/host/script.c').read_text()
     code += re.search(r'typedef struct \{[^}]+\} script_event;', script).group() + '\n'
@@ -233,6 +240,24 @@ int main(void) {
     assert(executed_count==2 && !strcmp(executed[0],"setting PortFOV 71"));
     assert(!strcmp(executed[1],"setting PortVeinBrightness 426"));
 #endif
+    console_object=1000; MEM32(1000)=1100; MEM32(1100+0x34)=0x110F0370u;
+    options_pending=0; command_first=0; command_count=0; executed_count=0; boot_location=-1; world_commands_live=0; boot_cursor=0;
+    assert(void_touch_console("/go 18"));
+    void_touch_commands_pump();
+    assert(executed_count==1 && !strcmp(executed[0],"setting PortBootGo 18") && boot_location==18);
+    g_esp=300; guest_text="port_world_ready"; sub_1017E0F0();
+    assert(g_esp==308 && world_commands_live==1 && boot_location==-1);
+    assert(command_count==1 && !strcmp(commands[command_first],"/go 18"));
+    g_esp=300; guest_text="port_location_accepted 18"; sub_1017E0F0();
+    assert(g_esp==308);
+    g_esp=300; guest_text="port_location_accepted 3"; sub_1017E0F0();
+    assert(g_esp==308);
+    executed_count=0; void_touch_commands_pump();
+    assert(executed_count==1 && !strcmp(executed[0],"/go 18"));
+    assert(void_touch_console("go 3"));
+    executed_count=0; void_touch_commands_pump();
+    assert(executed_count==1 && !strcmp(executed[0],"go 3"));
+    assert(!command_is_go("god",&boot_location) && !command_is_go("/goto 1",&boot_location));
     return 0;
 }
 '''

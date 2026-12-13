@@ -4,14 +4,15 @@ import re
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from capstone.x86_const import X86_OP_MEM
 
+from lift_game import CheckedLifter
+
+
 STATE_NOP = re.compile(rb'/\* (fnsave|fsave|frstor): FPU state is not a memory image here \*/ '
                        rb'/\* 0x([0-9A-F]{8}): [^\r\n]*? \*/')
 
 
 def state_instruction(instruction):
     """Same checked route as BioShock; unsupported addressing must not become a no-op."""
-    from lift_game import CheckedLifter
-
     prefixes = []
     for byte in instruction.bytes:
         if byte not in (0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67, 0x9B):

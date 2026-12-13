@@ -15,7 +15,16 @@
 #define RENDERER_PASS_SPLIT_LIFTED sub_161F8460_lifted
 #define ENGINE_LOG_LINE sub_1110BF90               /* the 2009 Engine.dll */
 #define ENGINE_LOG_LINE_LIFTED sub_1110BF90_lifted
+#define COMPOSER_CACHE_LOOKUP sub_1622FD40
+#define COMPOSER_CACHE_LOOKUP_LIFTED sub_1622FD40_lifted
+#define COMPOSER_CACHE_INSERT sub_16230BC0
+#define COMPOSER_CACHE_INSERT_LIFTED sub_16230BC0_lifted
+#define COMPOSER_CTOR_VA 0x161A20C0u
+#define COMPOSER_GENERATOR_VA 0x161A0EB0u
+#define COMPOSER_VIEW_GETTER_VA 0x12026040u
 #endif
+
+
 
 static int renderer_native_enabled = 1;
 static int renderer_region_enabled = 1;
@@ -166,5 +175,116 @@ void RENDERER_PASS_SPLIT(void)
         return;
     }
     RENDERER_PASS_SPLIT_LIFTED();
+}
+#endif
+
+#if defined(COMPOSER_CACHE_LOOKUP) && defined(COMPOSER_CACHE_INSERT) && defined(COMPOSER_CTOR_VA) && defined(COMPOSER_GENERATOR_VA) && defined(COMPOSER_VIEW_GETTER_VA)
+static _Thread_local uint32_t composer_pending_entry;
+typedef struct composer_recovered {
+    uint32_t entry;
+    struct composer_recovered *next;
+} composer_recovered;
+static composer_recovered *composer_recovered_list;
+
+/* A recovered entry has the same guest layout used by the composer. Its
+ * private owner/view hold the newly generated record, rather than the stale
+ * mapped file bytes. Reclaim it after the guest releases its last reference. */
+static uint32_t composer_recover_record(uint32_t old, uint32_t data, uint32_t size)
+{
+    composer_recovered **link = &composer_recovered_list;
+    while (*link) {
+        composer_recovered *item = *link;
+        if (void_vm_readable(item->entry, 16) && !MEM32(item->entry + 12)) {
+            *link = item->next;
+            void_gfree(item->entry);
+            free(item);
+        } else link = &item->next;
+    }
+    if (!size || size > 65536 || !void_vm_readable(data, size) || !void_vm_readable(old, 16)) return 0;
+    uint32_t owner = MEM32(old);
+    if (!owner || !void_vm_readable(owner, 0x3c)) return 0;
+    uint32_t view = MEM32(owner + 0x38);
+    if (!view || !void_vm_readable(view, 0x14)) return 0;
+    composer_recovered *item = (composer_recovered *)malloc(sizeof *item);
+    if (!item) return 0;
+    uint32_t copy = void_galloc(16 + 0x3c + 0x14 + size);
+    if (!copy) { free(item); return 0; }
+    uint32_t owner_copy = copy + 16, view_copy = owner_copy + 0x3c, body = view_copy + 0x14;
+    memcpy(GPTR(copy), GPTR(old), 16);
+    memcpy(GPTR(owner_copy), GPTR(owner), 0x3c);
+    memcpy(GPTR(view_copy), GPTR(view), 0x14);
+    memcpy(GPTR(body), GPTR(data), size);
+    MEM32(copy) = owner_copy;
+    MEM32(copy + 4) = 0;
+    MEM32(copy + 12) = 1;
+    MEM32(owner_copy + 0x38) = view_copy;
+    MEM32(view_copy + 0x10) = body;
+    item->entry = copy;
+    item->next = composer_recovered_list;
+    composer_recovered_list = item;
+    return copy;
+}
+/* CImageComposer consumes a cached stage byte and shader database id without
+ * checking either. Treat a zero id as a cache miss so its original builder
+ * regenerates the record rather than creating a shader from an empty row. */
+void COMPOSER_CACHE_LOOKUP_LIFTED(void);
+void COMPOSER_CACHE_LOOKUP(void)
+{
+    uint32_t caller = g_cur_func, stack = g_esp;
+    uint32_t out = void_vm_readable(stack, 20) ? MEM32(stack + 8) : 0;
+    /* A previous regeneration may have unwound before the insert hook. */
+    if (caller == COMPOSER_CTOR_VA && composer_pending_entry) {
+        uint32_t stale = composer_pending_entry;
+        composer_pending_entry = 0;
+        if (void_vm_writable(stale + 12, 4) && MEM32(stale + 12)) --MEM32(stale + 12);
+    }
+    COMPOSER_CACHE_LOOKUP_LIFTED();
+    if (caller != COMPOSER_CTOR_VA || !out || !void_vm_writable(out, 4)) return;
+    uint32_t entry = MEM32(out);
+    if (!entry || !void_vm_readable(entry, 16)) return;
+    uint32_t owner = MEM32(entry), off = MEM32(entry + 4);
+    if (!owner || !void_vm_readable(owner, 0x3c)) return;
+    uint32_t view = MEM32(owner + 0x38);
+    if (!view || !void_vm_readable(view, 0x14)) return;
+    uint32_t vt = MEM32(view), base = MEM32(view + 0x10);
+    if (!base || !vt || !void_vm_readable(vt, 0x14) || MEM32(vt + 0x10) != COMPOSER_VIEW_GETTER_VA ||
+        (uint64_t)base + off + 5 > 0x100000000ull || !void_vm_readable(base + off, 5)) return;
+    uint32_t record = base + off;
+    if (MEM8(record) > 1 || MEM32(record + 1) != 0 || !MEM32(entry + 12)) return;
+    composer_pending_entry = entry;  /* retain the lookup's reference until insertion */
+    MEM32(out) = 0;
+    static int noted;
+    if (!noted++) void_log("[renderer] zero-id image-composer cache entry at %08X: regenerate", off);
+}
+
+/* Inserting the regenerated record can report an existing key and leave the
+ * result empty. The composer still needs a referenced record for its draw. */
+void COMPOSER_CACHE_INSERT_LIFTED(void);
+void COMPOSER_CACHE_INSERT(void)
+{
+    uint32_t caller = g_cur_func, vector = g_eax;
+    uint32_t data = 0, size = 0;
+    if (caller == COMPOSER_GENERATOR_VA && composer_pending_entry && void_vm_readable(vector, 8)) {
+        data = MEM32(vector);
+        size = MEM32(vector + 4);
+    }
+    COMPOSER_CACHE_INSERT_LIFTED();
+    if (caller != COMPOSER_GENERATOR_VA || !composer_pending_entry) return;
+    uint32_t out = g_eax, entry = composer_pending_entry;
+    composer_pending_entry = 0;
+    if (out && void_vm_writable(out, 4) && !MEM32(out)) {
+        uint32_t recovered = composer_recover_record(entry, data, size);
+        if (recovered) {
+            MEM32(out) = recovered;
+            if (void_vm_writable(entry + 12, 4) && MEM32(entry + 12)) --MEM32(entry + 12);
+        } else {
+            void_log("[renderer] unable to retain regenerated image-composer record");
+            /* Preserve the lifted insertion's NULL failure result. Never
+             * publish stale metadata as a successful recovered record. */
+            if (void_vm_writable(entry + 12, 4) && MEM32(entry + 12)) --MEM32(entry + 12);
+        }
+    } else if (void_vm_writable(entry + 12, 4) && MEM32(entry + 12)) {
+        --MEM32(entry + 12);
+    }
 }
 #endif

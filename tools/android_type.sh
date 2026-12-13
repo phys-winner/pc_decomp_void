@@ -3,8 +3,8 @@
 # (live input, tools/android_live.sh) and press Enter after it: console commands
 # (`<Console />` in data/config.xml, toggled with `), e.g. '/giveall' '/go 3'.
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
 f=$(mktemp)
 for text in "$@"; do
   for ((i = 0; i < ${#text}; i++)); do

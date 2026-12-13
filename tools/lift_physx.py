@@ -16,6 +16,7 @@ from lift_game import ROOT, collect_functions, emit_dispatch, emit_functions
 from lift_engine import rebase_image, relocation_sites, sha256
 
 ORIGINAL_BASE = 0x10000000
+PHYSX_DIR = Path(r"C:/Program Files (x86)/NVIDIA Corporation/PhysX/Engine/v2.8.1")
 MODULES = [
     {"name": "PhysXCore", "base": 0x18000000, "span": 0x5A7000,
      "sha256": "df8d6bf07d024b8dce846a4bfcc5fdf4c42afc5e67acd43afb66cf28bfffff88"},
@@ -35,8 +36,7 @@ def dispatch_entries(directory):
 
 
 def prepare(spec):
-    config = json.loads((ROOT / "port.json").read_text())
-    source = ROOT / config["physx_directory"] / f"{spec['name']}.dll"
+    source = PHYSX_DIR / f"{spec['name']}.dll"
     raw = source.read_bytes()
     if sha256(raw) != spec["sha256"]:
         raise ValueError(f"{spec['name']}: installed PhysX binary hash mismatch")
@@ -61,10 +61,12 @@ def prepare(spec):
 
 
 def catalog_for(spec):
-    config = ROOT / f"config/{spec['name']}.functions.json"
-    rows = json.loads(config.read_text())
+    capstone = json.loads((ROOT / f"research/ida/{spec['name']}.capstone.json").read_text())
+    rows = [{"address": f["address"], "size": f["size"], "entry_kind": f["entry_kind"]} for f in capstone["functions"]]
     if len({r["address"] for r in rows}) != len(rows):
         raise ValueError(f"{spec['name']}: duplicate catalog addresses")
+    config = ROOT / f"config/{spec['name']}.functions.json"
+    config.write_text(json.dumps(rows, indent=1) + "\n")
     return rows
 
 

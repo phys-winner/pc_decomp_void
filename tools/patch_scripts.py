@@ -44,7 +44,7 @@ sends Enter, and the hints name the next button and the jump apart.
 """
 import hashlib
 import json
-import shutil
+import os
 import struct
 import sys
 from pathlib import Path
@@ -66,6 +66,25 @@ INDEXES = {"research/vfs-index.json": "ru", "research/vfs-index.german.json": "d
            "research/vfs-index.polish.json": "pl"}
 
 
+def index_source_ready(index_path):
+    """An edition is patched only when its VFS containers are on disk."""
+    if not (ROOT / index_path).is_file():
+        return False
+    source = Path(json.loads((ROOT / index_path).read_text(encoding="utf-8"))["source"])
+    if not source.is_absolute():
+        source = ROOT / source
+    return (source / "Scripts.vfs").is_file()
+
+
+def edition_archive(edition):
+    """The original game ZIP: pub/, else the folder named by VOID_GAME_ARCHIVES."""
+    local = ROOT / "pub" / f"the-void-{edition}.zip"
+    folder = os.environ.get("VOID_GAME_ARCHIVES")
+    if not local.is_file() and folder:
+        return next(iter(sorted(Path(folder).glob(f"the-void-{edition}*.zip"))), local)
+    return local
+
+
 def read_entry(index_path, name):
     index = json.loads((ROOT / index_path).read_text(encoding="utf-8"))
     for container in index["containers"]:
@@ -74,8 +93,13 @@ def read_entry(index_path, name):
                 path = Path(index["source"]) / container["name"]
                 if not path.is_file():
                     # shortcut: ZIP seeks decompress from the start; restore VFS inputs for full regeneration.
+                    if index_path not in INDEXES:
+                        return None
                     edition = {"ru": "2009-russian", "de": "2009-german", "pl": "2008-polish"}[INDEXES[index_path]]
-                    with zipfile.ZipFile(ROOT / "pub" / f"the-void-{edition}.zip") as package:
+                    archive = edition_archive(edition)
+                    if not archive.is_file():
+                        return None
+                    with zipfile.ZipFile(archive) as package:
                         with package.open("data/" + container["name"]) as f:
                             f.seek(entry["offset"])
                             data = f.read(entry["size"])
@@ -195,6 +219,40 @@ def patch_head_bob(module, lang):
     raise ValueError("player.bin: the headbobbing call was not found")
 
 
+def patch_boot_location(module, lang):
+    """game.bin is loaded on the title menu; world.bin is not, so /go is not
+    registered yet. When Settings PortBootGo is a location, render runs the
+    original new game (argument false, the same value the menu's first path
+    sends) and onMainMenuNewGame then publishes port_world_ready. The host
+    reissues /go only after that."""
+    from patch_touch_native import hook, method
+    render_body = method_rows(module, "render")
+    render = render_body[0]
+    assert render["offset"] == method(module, "render") + 8
+    assert render["opcode"] == 12 and render["size"] == 12
+    new_game = method_rows(module, "onMainMenuNewGame")
+    assert new_game[-1]["opcode"] == 65 and new_game[-2]["opcode"] == 74
+    assert new_game[-1]["offset"] == new_game[-2]["offset"] + 4
+    ready_at = new_game[-2]["offset"]
+    a = Assembler(module)
+    a.get_setting("PortBootGo", 0, "asInt")
+    a.integer(1, 0)
+    a.emit(46, 0)
+    a.emit(56, 0, "original")
+    a.integer(0, 0)
+    a.set_setting("PortBootGo")
+    a.emit(0, 0, 0)
+    a.emit(63, 1, method(module, "onMainMenuNewGame"))
+    a.label("original")
+    a.clear(0, 1, 2, 3)
+    hook(module, render["offset"], a, 12)
+    b = Assembler(module)
+    b.execute("port_world_ready")
+    hook(module, ready_at, b, 8)
+    return dict(sites=[hex(render["offset"]), hex(ready_at)],
+                boot="PortBootGo on the title menu runs onMainMenuNewGame(false), then /go")
+
+
 def patch_skip_intro(module, lang):
     """world/main_menu.bin: the state that plays the opening videos creates
     its UI plane, then a video window per file; with PortSkipIntro it goes
@@ -223,7 +281,7 @@ def patch_skip_intro(module, lang):
              "main_menu_save_game_disabled", "main_menu_options", "main_menu_credits",
              "main_menu_return_to_game", "main_menu_exit_game"]
     from generate_debug_levels import menu_catalog
-    map_ids = menu_catalog("research/vfs-index.polish.json" if module.legacy else "research/vfs-index.json", names=False)[0]
+    map_ids = menu_catalog("research/vfs-index.polish.json" if module.legacy else "research/vfs-index.json")[0]
     strings = list(enumerate(list(range(20009, 20016)) + names))
     strings += [(15 + number, 1000 + number) for number in map_ids]
     for index, name in strings:
@@ -643,6 +701,7 @@ NEW_IMAGES = [
 ]
 
 PATCHES = [
+    ("Scripts\\game.bin", patch_boot_location),
     ("Scripts\\player.bin", patch_head_bob),
     ("Scripts\\world\\main_menu.bin", patch_skip_intro),
     ("Scripts\\ui\\subtitle.bin", patch_subtitle_timing),
@@ -746,8 +805,6 @@ for name, patch in TOUCH_PATCHES + READABILITY_PATCHES + [('Scripts\\world\\worl
 
 def localized_menus(entries):
     """Keep original game strings; localize the port's added options independently."""
-    if not entries:
-        return entries
     from patch_options import TEXTS
     name = "Scripts\\ui\\main_menu.bin"
     patch = next(p for path, p in PATCHES if path == name)
@@ -764,7 +821,7 @@ def localized_menus(entries):
         if source.is_file():
             stream = stack.enter_context(source.open("rb"))
         else:
-            package = stack.enter_context(zipfile.ZipFile(ROOT / "pub/the-void-2009-russian.zip"))
+            package = stack.enter_context(zipfile.ZipFile(edition_archive("2009-russian")))
             stream = stack.enter_context(package.open("data/Textures.vfs"))
         for font in fonts:
             stream.seek(font["offset"])
@@ -780,7 +837,11 @@ def localized_menus(entries):
             font_entries.append(dict(path=path, source=name, file=file, sha256=hashlib.sha256(payload).hexdigest()))
     translations = dict(TEXTS)
     for index_path, edition_language in INDEXES.items():
+        if not index_source_ready(index_path):
+            continue
         data = read_entry(index_path, name)
+        if data is None:
+            continue
         sha = hashlib.sha256(data).hexdigest()
         entries.extend(dict(font, original_sha256=sha, original_size=len(data), index=index_path) for font in font_entries)
         original_texts = TEXTS[edition_language]
@@ -803,20 +864,24 @@ def localized_menus(entries):
 
 
 def main():
-    OUT.resolve().relative_to((ROOT / "build").resolve())
+    if not any(index_source_ready(path) for path in INDEXES):
+        # Regenerating now would drop every entry whose source is missing and ship unpatched scripts.
+        kept = json.loads((OUT / "index.json").read_text(encoding="utf-8"))
+        if not kept:
+            raise SystemExit("build/overrides/index.json is empty: restore it from a packaged APK or supply the game sources")
+        print(f"no game source is present: {len(kept)} existing overrides are kept as they are")
+        return
     if "--menus-only" in sys.argv:
         entries = localized_menus(json.loads((OUT / "index.json").read_text(encoding="utf-8")))
         (OUT / "index.json").write_text(json.dumps(entries, indent=2), encoding="utf-8")
         return
-    if OUT.exists():
-        shutil.rmtree(OUT)
-    OUT.mkdir(parents=True, exist_ok=True)
     entries = []
     # The early options keep the Java panel; original video/shadow controls stay.
     legacy_patches = [(path, patch) for path, patch in PATCHES
                       if path != 'Scripts\\ui\\hud.bin']
     for index_path, lang in INDEXES.items():
-        if not (ROOT / index_path).is_file():
+        if not index_source_ready(index_path):
+            print(f"{index_path}: source archive is not present, skipped")
             continue
         legacy = lang == "pl"
         for name, original, payload in garden_scene_overrides(index_path):
@@ -907,7 +972,7 @@ def main():
             print(f"{index_path}: {name} from {source_name} {sha[:12]} -> {info}")
     # English scripts share the 2009 bytecode; its localized text has its own hash.
     for index_path, lang in {**INDEXES, 'research/vfs-index.english.json': 'en'}.items():
-        if not (ROOT / index_path).is_file():
+        if not index_source_ready(index_path):
             continue
         for name, by_lang in TOUCH_TEXTS.items():
             data = read_entry(index_path, name)
@@ -926,7 +991,7 @@ def main():
             print(f"{index_path}: {name} {sha[:12]} -> {info}")
     from patch_touch_native import export_mobile_gestures
     for index_path, lang in INDEXES.items():
-        if (ROOT / index_path).is_file():
+        if index_source_ready(index_path):
             export_mobile_gestures(index_path, OUT / 'mobile-icons' / lang, read_entry, dds_rgba)
     entries = localized_menus(entries)
     (OUT / "index.json").write_text(json.dumps(entries, indent=2), encoding="utf-8")

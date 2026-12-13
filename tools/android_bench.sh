@@ -9,8 +9,8 @@
 # device as bench.log.
 set -e
 export MSYS_NO_PATHCONV=1
-ADB="${ADB:-adb}"
-SERIAL="${ANDROID_SERIAL:-${VOID_SERIAL:?Set ANDROID_SERIAL or VOID_SERIAL}}"
+ADB="${ADB:-${HOME}/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
+SERIAL="${VOID_SERIAL:?Set VOID_SERIAL to the test device serial}"
 BUILD="${1:-build/arm64}"
 RUN_SECONDS="${2:-170}"
 shift 2 2>/dev/null || shift $#

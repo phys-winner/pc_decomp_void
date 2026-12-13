@@ -1,8 +1,121 @@
 /* IDirect3D9 and IDirect3DDevice9. */
+#ifndef VOID_DRAW_PROBE
 #include "d3d9_internal.h"
+#include "void_draw.h"
+#include "d3d9_draw.h"
 #include "input.h"
 #include <math.h>
+#else
+#include "d3d9_draw.h"
+#include "d3d9_probe_abi.h"
+#endif
 
+/* Vtable slots for Draw* and Present. A Vulkan selection reaches d3d_vk_draw
+ * and void_vk_present. Fixed-function and one-shader draws are included. */
+static void guest_ret(uint32_t result, uint32_t nargs)
+{
+    g_eax = result;
+    g_esp += 4u + 4u * nargs;
+}
+
+static void bound_shaders(d3d_device *d, d3d_shader **vs, d3d_shader **ps)
+{
+    *vs = (d3d_shader *)d->st.vs;
+    *ps = (d3d_shader *)d->st.ps;
+    /* POSITIONT vertices are already transformed. D3D9 runs no vertex shader. */
+    if (*vs) {
+        d3d_decl *decl = (d3d_decl *)d->st.decl;
+        for (int i = 0; decl && i < decl->count; ++i)
+            if (decl->elements[i].usage == 9 && decl->elements[i].usage_index == 0 && decl->elements[i].type < 17) {
+                *vs = NULL;
+                break;
+            }
+    }
+}
+
+static uint32_t vertex_count_for(uint32_t primitive, uint32_t count)
+{
+    switch (primitive) {
+    case 1: return count;              /* POINTLIST */
+    case 2: return count * 2;          /* LINELIST */
+    case 3: return count + 1;          /* LINESTRIP */
+    case 4: return count * 3;          /* TRIANGLELIST */
+    case 5: return count + 2;          /* TRIANGLESTRIP */
+    case 6: return count + 2;          /* TRIANGLEFAN */
+    default: return 0;
+    }
+}
+
+void dev_DrawPrimitive(void)
+{
+    d3d_device *d = (d3d_device *)void_com_host(ARG(0));
+    uint32_t primitive = ARG(1), start = ARG(2), count = ARG(3);
+    if (count) {
+        d3d_shader *vs, *ps;
+        bound_shaders(d, &vs, &ps);
+        d3d_draw_selected(d, vs, ps, primitive, start, vertex_count_for(primitive, count), count, 0, 0, 0, 0,
+            NULL, 0, NULL, 0);
+    }
+    guest_ret(D3D_OK, 4);
+}
+
+void dev_DrawIndexedPrimitive(void)
+{
+    d3d_device *d = (d3d_device *)void_com_host(ARG(0));
+    uint32_t primitive = ARG(1), base = ARG(2), min_index = ARG(3), vertices = ARG(4);
+    uint32_t start_index = ARG(5), count = ARG(6);
+    (void)vertices;
+    if (count) {
+        d3d_shader *vs, *ps;
+        bound_shaders(d, &vs, &ps);
+        d3d_draw_selected(d, vs, ps, primitive, 0, vertex_count_for(primitive, count), count, 1, base, start_index,
+            min_index, NULL, 0, NULL, 0);
+    }
+    guest_ret(D3D_OK, 7);
+}
+
+void dev_DrawPrimitiveUP(void)
+{
+    d3d_device *d = (d3d_device *)void_com_host(ARG(0));
+    uint32_t primitive = ARG(1), count = ARG(2), data = ARG(3), stride = ARG(4);
+    if (count) {
+        d3d_shader *vs, *ps;
+        bound_shaders(d, &vs, &ps);
+        d3d_draw_selected(d, vs, ps, primitive, 0, vertex_count_for(primitive, count), count, 0, 0, 0, 0,
+            GPTR(data), stride, NULL, 0);
+        d3d_ref_set(&d->st.streams[0], NULL);
+        d->st.stream_offset[0] = d->st.stream_stride[0] = 0;
+    }
+    guest_ret(D3D_OK, 5);
+}
+
+void dev_DrawIndexedPrimitiveUP(void)
+{
+    d3d_device *d = (d3d_device *)void_com_host(ARG(0));
+    uint32_t primitive = ARG(1), min_index = ARG(2), vertices = ARG(3), count = ARG(4), indices = ARG(5);
+    uint32_t index_format = ARG(6), data = ARG(7), stride = ARG(8);
+    (void)vertices;
+    if (count) {
+        d3d_shader *vs, *ps;
+        bound_shaders(d, &vs, &ps);
+        d3d_draw_selected(d, vs, ps, primitive, 0, vertex_count_for(primitive, count), count, 1, 0, 0, min_index,
+            GPTR(data), stride, GPTR(indices), index_format == 102);
+        d3d_ref_set(&d->st.streams[0], NULL);
+        d3d_ref_set(&d->st.indices, NULL);
+        d->st.stream_offset[0] = d->st.stream_stride[0] = 0;
+    }
+    guest_ret(D3D_OK, 9);
+}
+
+void dev_Present(void)
+{
+    d3d_device *d = (d3d_device *)void_com_host(ARG(0));
+    d3d_present_selected(d, d->pp[0], d->pp[1], d->frame);
+    ++d->frame;
+    guest_ret(D3D_OK, 5);
+}
+
+#ifndef VOID_DRAW_PROBE
 d3d_device *g_d3d_device;
 extern uint32_t d3d_constant_generation;
 
@@ -147,6 +260,15 @@ static int format_supported(uint32_t usage, uint32_t rtype, uint32_t format)
         return 0;
     }
     if (f->depth) return 0;
+    /* The native Vulkan backend can select linear and sRGB views of the
+     * same image. GLES keeps linear storage for byte-preserving blits. */
+    if ((usage & 0x00010000u) && (!void_draw_is_vulkan() || (format != 21 && format != 22)))
+        return 0;                                               /* QUERY_SRGBWRITE */
+    if (usage & 0x00040000u) {                                   /* QUERY_SRGBREAD */
+        if (!void_draw_is_vulkan() || rtype == D3DRTYPE_VOLUMETEXTURE) return 0;
+        if (format != 21 && format != 22 && format != FOURCC('D','X','T','1') &&
+            format != FOURCC('D','X','T','3') && format != FOURCC('D','X','T','5')) return 0;
+    }
     if (base & D3DUSAGE_RENDERTARGET) {
         if (!f->render_target) return 0;
         if (format == FOURCC('N','U','L','L')) return rtype == D3DRTYPE_SURFACE;
@@ -158,9 +280,6 @@ static int format_supported(uint32_t usage, uint32_t rtype, uint32_t format)
     if (usage & 0x00020000u) {                                       /* QUERY_FILTER */
         return !(format == 114 || format == 115 || format == 116 || format == 34 || format == 36 || format == 81);
     }
-    if (usage & 0x00040000u) return format == 21 || format == 22 || format == FOURCC('D','X','T','1') ||
-        format == FOURCC('D','X','T','3') || format == FOURCC('D','X','T','5');  /* QUERY_SRGBREAD */
-    if (usage & 0x00010000u) return format == 21 || format == 22;    /* QUERY_SRGBWRITE */
     return format != FOURCC('N','U','L','L');
 }
 
@@ -393,14 +512,6 @@ COM_METHOD(dev, Reset, 2)
     return D3D_OK;
 }
 
-COM_METHOD(dev, Present, 5)
-{
-    d3d_device *d = DEV;
-    d3d_gl_present(d);
-    ++d->frame;
-    return D3D_OK;
-}
-
 COM_METHOD(dev, GetBackBuffer, 5)
 {
     d3d_device *d = DEV;
@@ -551,7 +662,7 @@ COM_METHOD(dev, StretchRect, 6)
     uint32_t sr[4], dr[4];
     read_rect(ARG(2), src, sr);
     read_rect(ARG(4), dst, dr);
-    d3d_gl_blit(src, sr, dst, dr, ARG(5));
+    d3d_blit_selected(src, sr, dst, dr, ARG(5));
     return D3D_OK;
 }
 
@@ -560,7 +671,7 @@ COM_METHOD(dev, ColorFill, 4)
     d3d_surface *s = (d3d_surface *)void_com_host(ARG(1));
     uint32_t r[4];
     read_rect(ARG(2), s, r);
-    d3d_gl_fill(s, r, ARG(3));
+    d3d_fill_selected(s, r, ARG(3));
     return D3D_OK;
 }
 
@@ -619,7 +730,7 @@ COM_METHOD(dev, Clear, 7)
     float z;
     uint32_t zbits = ARG(5);
     memcpy(&z, &zbits, 4);
-    d3d_gl_clear(DEV, ARG(1), ARG(2), ARG(3), ARG(4), z, ARG(6));
+    d3d_clear_selected(DEV, ARG(1), ARG(2), ARG(3), ARG(4), z, ARG(6));
     return D3D_OK;
 }
 
@@ -893,66 +1004,6 @@ COM_METHOD(dev, GetSoftwareVertexProcessing, 1) { return 0; }
 COM_METHOD(dev, SetNPatchMode, 2) { return D3D_OK; }
 /* float return value: ST0. */
 static void dev_GetNPatchMode(void) { g_st[0] = 0.0; fp_push_impl(g_st, &g_fp_top, 0.0); g_esp += 8; }
-
-/* ----------------------------------------------------------------- draws */
-static uint32_t vertex_count_for(uint32_t primitive, uint32_t count)
-{
-    switch (primitive) {
-    case 1: return count;              /* POINTLIST */
-    case 2: return count * 2;          /* LINELIST */
-    case 3: return count + 1;          /* LINESTRIP */
-    case 4: return count * 3;          /* TRIANGLELIST */
-    case 5: return count + 2;          /* TRIANGLESTRIP */
-    case 6: return count + 2;          /* TRIANGLEFAN */
-    default: return 0;
-    }
-}
-
-COM_METHOD(dev, DrawPrimitive, 4)
-{
-    d3d_device *d = DEV;
-    uint32_t primitive = ARG(1), start = ARG(2), count = ARG(3);
-    if (!count) return D3D_OK;
-    d3d_gl_draw(d, primitive, start, vertex_count_for(primitive, count), count, 0, 0, 0, 0, NULL, 0, NULL, 0);
-    return D3D_OK;
-}
-
-COM_METHOD(dev, DrawIndexedPrimitive, 7)
-{
-    d3d_device *d = DEV;
-    uint32_t primitive = ARG(1), base = ARG(2), min_index = ARG(3), vertices = ARG(4), start_index = ARG(5), count = ARG(6);
-    if (!count) return D3D_OK;
-    (void)vertices;
-    d3d_gl_draw(d, primitive, 0, vertex_count_for(primitive, count), count, 1, base, start_index, min_index, NULL, 0, NULL, 0);
-    return D3D_OK;
-}
-
-COM_METHOD(dev, DrawPrimitiveUP, 5)
-{
-    d3d_device *d = DEV;
-    uint32_t primitive = ARG(1), count = ARG(2), data = ARG(3), stride = ARG(4);
-    if (!count) return D3D_OK;
-    d3d_gl_draw(d, primitive, 0, vertex_count_for(primitive, count), count, 0, 0, 0, 0, GPTR(data), stride, NULL, 0);
-    /* D3D unbinds stream 0 and the index buffer after a UP draw. */
-    bind_ref(&d->st.streams[0], NULL);
-    d->st.stream_offset[0] = d->st.stream_stride[0] = 0;
-    return D3D_OK;
-}
-
-COM_METHOD(dev, DrawIndexedPrimitiveUP, 9)
-{
-    d3d_device *d = DEV;
-    uint32_t primitive = ARG(1), min_index = ARG(2), vertices = ARG(3), count = ARG(4), indices = ARG(5);
-    uint32_t index_format = ARG(6), data = ARG(7), stride = ARG(8);
-    if (!count) return D3D_OK;
-    (void)vertices;
-    d3d_gl_draw(d, primitive, 0, vertex_count_for(primitive, count), count, 1, 0, 0, min_index, GPTR(data), stride,
-        GPTR(indices), index_format == 102);
-    bind_ref(&d->st.streams[0], NULL);
-    bind_ref(&d->st.indices, NULL);
-    d->st.stream_offset[0] = d->st.stream_stride[0] = 0;
-    return D3D_OK;
-}
 
 COM_METHOD(dev, ProcessVertices, 7) { void_log("[d3d9] ProcessVertices unsupported"); return D3DERR_INVALIDCALL; }
 
@@ -1305,3 +1356,4 @@ void d3d_stateblock_apply(d3d_stateblock *sb)
         ++d3d_constant_generation;
     }
 }
+#endif

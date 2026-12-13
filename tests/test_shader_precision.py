@@ -14,7 +14,6 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     source = (ROOT / "android/host/d3d9_shader.c").read_text()
     helpers = source[source.index("static char *insert_before"):source.index("d3d_shader *d3d_shader_create")]
-    warm = re.search(r"^int d3d_shader_warm_bytecode\(.*?^\}", source, re.M | re.S).group()
     repair = re.search(r"    /\* Instructions without _pp.*?^    \}\n", helpers, re.M | re.S).group()
     (out / "probe.c").write_text(r'''
 #define WIN32_LEAN_AND_MEAN
@@ -76,7 +75,14 @@ int main(int argc, char **argv) {
         i += 1 + ((words[i] >> 24) & 0xf);
     }
     assert(full_add == 1 && partial_fetch == 1);
-    assert(d3d_shader_warm_bytecode(words, shader->v->GetBufferSize(shader))); fclose(dump);
+    const MOJOSHADER_parseData *parsed = MOJOSHADER_parse("glsles3", "main",
+        (const unsigned char *)words, shader->v->GetBufferSize(shader), NULL, 0, NULL, 0, NULL, NULL, NULL);
+    assert(parsed && !parsed->error_count && parsed->output);
+    char *translated = patch_source(parsed->output, 1);
+    assert(compile(GL_FRAGMENT_SHADER, translated));
+    free(translated);
+    MOJOSHADER_freeParseData(parsed);
+    fclose(dump);
     shader->v->Release(shader); if (errors) errors->v->Release(errors);
     const char *depth_only = "#version 300 es\nprecision mediump float;\nprecision mediump int;\n"
         "void main() { gl_FragDepth = 0.5; }\n";
@@ -96,7 +102,7 @@ int main(int argc, char **argv) {
     disabled = ["HLSL", "ARB1", "ARB1_NV", "METAL", "SPIRV", "GLSPIRV", "D3D", "BYTECODE", "GLSL120"]
     for name in ("current", "mediump"):
         body = helpers if name == "current" else helpers.replace(repair, "")
-        (out / "production.h").write_text(body + "\n" + warm)
+        (out / "production.h").write_text(body + "\n")
         command = [str(compiler), "/nologo", "/O2", "/w", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS",
                    "/DMOJOSHADER_FLIP_RENDERTARGET", "/DMOJOSHADER_DEPTH_CLIPPING",
                    *["/DSUPPORT_PROFILE_" + feature + "=0" for feature in disabled],

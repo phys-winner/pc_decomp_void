@@ -24,8 +24,8 @@ UNRESOLVED_MAP_2009 = {26: "The authored Gorge has six real trap volumes requiri
 UNRESOLVED_TWIN_DEMO = "The original Twin appearance requests sound/snd_hunter_11_doppleganger_appear#44.ogg, absent from all available shipped language archives and loose sound assets; geometry renders but the authored audio is incomplete."
 
 
-def menu_catalog(index="research/vfs-index.json", *, names=True):
-    ids, scenes, languages = catalog(index, names=names)
+def menu_catalog(index="research/vfs-index.json"):
+    ids, scenes, languages = catalog(index)
     legacy = "polish" in index
     excluded = set() if legacy else set(UNENTERABLE_HUNTER_GO_2009) | set(UNRESOLVED_MAP_2009)
     assert legacy or all(number in ids and scenes[ids.index(number)].lower() == "arena/talkloc.xml"
@@ -156,7 +156,7 @@ def scene_catalog(index="research/vfs-index.json"):
                 extras=extras, excluded=excluded, excluded_routes=excluded_routes, **({"excluded_extra_routes": excluded_extra_routes} if excluded_extra_routes else {}), covered_scenes=sorted(scenes[s] for s in covered))
 
 
-def catalog(index="research/vfs-index.json", *, names=True):
+def catalog(index="research/vfs-index.json"):
     world = read_entry(index, "Properties\\World\\world.wmp")
     count = struct.unpack_from("<I", world, 1 + world[0] * 2)[0]
     entries = {}
@@ -169,11 +169,12 @@ def catalog(index="research/vfs-index.json", *, names=True):
         entries[number] = scene
     assert len(entries) == count, (len(entries), count)
     ids = sorted(entries)
-    if not names:
-        return ids, [entries[number] for number in ids], {}
     languages = {}
     for language, strings_index in ((("ru", "research/vfs-index.json"), ("de", "research/vfs-index.german.json")) if "polish" not in index else (("pl", index),)):
-        raw = read_entry(strings_index, "Properties\\Strings\\map.txt").decode("utf-16")
+        raw = read_entry(strings_index, "Properties\\Strings\\map.txt")
+        if raw is None:
+            continue
+        raw = raw.decode("utf-16")
         names = {int(number): text.strip() for number, text in re.findall(r"@string\s+(\d+)\s*\n(.*?)(?=\n@|\Z)", raw, re.S)}
         assert all(number in names and "Deleted" not in names[number] for number in ids), language
         languages[language] = [names[number] for number in ids]
