@@ -432,7 +432,8 @@ static void load_and_play(const char *path)
 
     begin();
     g_ecx = self;
-    SOUND_SOURCE_DTOR();
+    if (stereo_want) SOUND_SOURCE_2D_DTOR();
+    else SOUND_SOURCE_DTOR();
     memset(mix, 0, sizeof mix);
     assert(void_sound_pcm_render(mix, 64) == 1);
 

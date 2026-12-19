@@ -164,7 +164,48 @@ static void review_fix2(void) {
     emitted_r2_sw();assert(lift32_read(ADDR(g_edi),2)==lift32_status());assert(munmap(page,4096)==0);
     puts("PASS review_fix2 FSTP_tags=8 exact_copy=1 pop_shadow=1 SBB=1 push_C1=1 invalid_scale_sign=4 odd_MMX=4 odd_SW=1");
 }
+static void review_fix3(void) {
+    void (*ops[])(void)={emitted_r3_0,emitted_r3_1,emitted_r3_2,emitted_r3_3,emitted_r3_4,emitted_r3_5};
+    void (*refs[])(double,int64_t,int64_t,uint16_t,unsigned,uint8_t*,int64_t*)={native_r3_0,native_r3_1,native_r3_2,native_r3_3,native_r3_4,native_r3_5};
+    int64_t n=INT64_C(9007199254740993);unsigned cases=0;
+    for(unsigned op=0;op<6;op++) {
+        uint8_t expected[28],before[28];int64_t q;
+        refs[op](1,n,0,0x037f,0,expected,&q);
+        lift32_fninit();fp_push_i64(n);fp_push(1);ops[op]();
+        assert(q==n && g_st_i64[0]==n);
+        assert(lift32_fist_status(g_st[0],g_st_i64[0],64,g_fpu_cw,0)==(uint64_t)q);cases++;
+        /* Restore the popped physical slot: its result, never stale FILD data. */
+        int64_t source=op>=4?n:3;
+        refs[op](0,1,source,0x037f,1,expected,&q);
+        lift32_fninit();fp_push_i64(1);fp_push_i64(source);lift32_env(before,0,0,0);ops[op]();lift32_env(before,0,1,0);
+        assert(g_st_i64[0]==0);
+        assert(lift32_fist_status(g_st[0],g_st_i64[0],64,g_fpu_cw,0)==(uint64_t)q);cases++;
+    }
+    int64_t exacts[]={INT64_C(9007199254740993),INT64_MAX,-INT64_MAX};
+    for(unsigned op=0;op<6;op++)for(unsigned pc=0;pc<4;pc++)for(unsigned rc=0;rc<4;rc++)for(unsigned i=0;i<3;i++) {
+        uint16_t cw=0x007f|(pc<<8)|(rc<<10),sw,tw;uint8_t expected[28];int64_t q;
+        refs[op](0,n,exacts[i],cw,0,expected,&q);
+        lift32_fninit();g_fpu_cw=cw;fp_push_i64(n);fp_push_i64(exacts[i]);ops[op]();
+        memcpy(&sw,expected+4,2);memcpy(&tw,expected+8,2);
+        assert(lift32_status()==sw && lift32_tags()==tw && g_st_i64[0]==n);
+        assert(lift32_fist_status(g_st[0],g_st_i64[0],64,g_fpu_cw,0)==(uint64_t)q);cases++;
+    }
+    double values[]={0.,-0.,1.,-1.,1.1,-1.1,0x1.fffffffffffffp0,0x1.0000000000001p0,INFINITY,-INFINITY,NAN};
+    for(unsigned op=0;op<6;op++)for(unsigned pc=0;pc<4;pc++)for(unsigned rc=0;rc<4;rc++)for(unsigned i=0;i<sizeof(values)/sizeof(*values);i++)for(unsigned restore=0;restore<2;restore++) {
+        uint16_t cw=0x007f|(pc<<8)|(rc<<10),sw,tw;uint8_t expected[28],before[28];int64_t q;
+        refs[op](values[i],i&1?0:1,0,cw,restore,expected,&q);
+        lift32_fninit();g_fpu_cw=cw;fp_push_i64(i&1?0:1);fp_push(values[i]);lift32_env(before,0,0,0);ops[op]();
+        memcpy(&sw,expected+4,2);memcpy(&tw,expected+8,2);
+        if(lift32_status()!=sw || lift32_tags()!=tw) { fprintf(stderr,"selfpop op=%u pc=%u rc=%u value=%a sw=%04x/%04x tw=%04x/%04x\n",op,pc,rc,values[i],lift32_status(),sw,lift32_tags(),tw);abort(); }
+        if(restore)lift32_env(before,0,1,0);
+        uint64_t actual=lift32_fist_status(g_st[0],g_st_i64[0],64,g_fpu_cw,0);
+        if(actual!=(uint64_t)q) {fprintf(stderr,"selfpop restored=%u op=%u pc=%u rc=%u value=%a q=%" PRIx64 "/%" PRIx64 "\n",restore,op,pc,rc,values[i],actual,(uint64_t)q);abort();}cases++;
+    }
+    printf("PASS review_fix3 selfpop=%u six_ops exact_survivor restored_payload SW_TW all_PC_RC\n",cases);
+}
+
 int main(void) {
+    review_fix3();
     review_fix2();
     review_fix1();trapped=0;
     emitted_local_status_probe();

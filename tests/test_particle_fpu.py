@@ -13,6 +13,17 @@ from build_x86_incremental import compiler_environment
 from test_local_fpu import function
 
 
+def cpu_x87_helpers(helpers):
+    # The pinned upstream pop zeroes the freed slot and has no tag word. A CPU keeps the
+    # payload and marks the register empty (tests/test_x87_native.py runs the original code).
+    zeroed='    st[7] = 0.0;\n    g_st_i64[7] = 0;\n';assert helpers.count(zeroed)==1
+    helpers=helpers.replace(zeroed,'    st[7] = val;\n    g_st_i64[7] = popped;\n    g_fpu_tw |= (uint16_t)(3u<<(2*((g_fpu_top_bias-(unsigned)*top)&7)));\n')
+    helpers=helpers.replace('    double val = st[0];\n','    double val = st[0];\n    int64_t popped = g_st_i64[0];\n')
+    helpers=helpers.replace('    (*top)++;\n','    (*top)++;\n    g_fpu_tw &= (uint16_t)~(3u<<(2*((g_fpu_top_bias-(unsigned)*top)&7)));\n    lift32_clear_c1();\n')
+    assert 'int64_t popped' in helpers and 'lift32_clear_c1' in helpers
+    return helpers
+
+
 def main():
     out=ROOT/'build/particle-fpu-test';out.mkdir(parents=True,exist_ok=True)
     paths=[ROOT/'generated/renderer-x86/renderer_0052.c',ROOT/'generated/input/RendererD3D.dll',
@@ -27,6 +38,7 @@ def main():
     upstream=paths[-1].read_text(encoding='utf-8')
     helpers='\n'.join(re.search(r'^static inline '+result+' '+name+r'\([^)]*\) \{.*?^\}',upstream,re.M|re.S)[0].replace(name,renamed,1)
         for result,name,renamed in [('void','fp_push_impl','oracle_fp_push'),('double','fp_pop_impl','oracle_fp_pop')])
+    helpers=cpu_x87_helpers(helpers)
     oracle_prefix=helpers+'\n#undef fp_push\n#undef fp_pop\n#define fp_push(v) oracle_fp_push(_st, &_fp_top, (v))\n#define fp_pop() oracle_fp_pop(_st, &_fp_top)\n'
     oracle_suffix='\n#undef fp_push\n#undef fp_pop\n#define fp_push(v) fp_push_impl(_st, &_fp_top, (v))\n#define fp_pop() fp_pop_impl(_st, &_fp_top)\n'
     header=paths[3].read_text(encoding='utf-8')
@@ -56,7 +68,7 @@ def main():
         exe=source.with_suffix('.exe')
         command=[str(CLANG),'--target=x86_64-pc-windows-msvc','-fuse-ld=link','-O2','-std=c11',
                  '-fno-strict-aliasing','-fwrapv','-ffp-contract=off','-DRECOMP_TRACE','-DRECOMP_YIELD_EVERY=1',
-                 *(['-DRECOMP_LOCAL_REGS'] if local else []),*(['-DRECOMP_PLAIN_MEMORY'] if plain else []),str(source),'-o',str(exe)]
+                 *(['-DRECOMP_LOCAL_REGS'] if local else []),*(['-DRECOMP_PLAIN_MEMORY'] if plain else []),'-Iandroid/runtime',str(source),'-o',str(exe)]
         built=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True)
         source.with_suffix('.compile.log').write_text(built.stdout+built.stderr,encoding='utf-8')
         assert built.returncode==0,built.stdout+built.stderr
@@ -66,7 +78,7 @@ def main():
         results.append(dict(local_registers=local,local_sse=sse,plain_memory=plain,result=checked.stdout.strip()))
     assert hashes=={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     (out/'result.json').write_text(json.dumps(dict(status='PASS',source_hashes=hashes,results=results,
-        oracle='exact emitted body with pinned upstream global x87 helpers; actual production guard',
+        oracle='exact emitted body with pinned upstream global x87 helpers, popped payload kept; actual production guard',
         original_pe_executed=False,fixture_adaptations=['architecture guard','unused ARM timer removed','bounded guest address mapping'],
         constants_image_sha256=hashlib.sha256(constants).hexdigest()),indent=2),encoding='utf-8')
 

@@ -18,7 +18,10 @@ static pthread_mutex_t pcm_lock = PTHREAD_MUTEX_INITIALIZER;
 #define PCM_UNLOCK() ((void)0)
 #endif
 
-#define PCM_MAX 256u
+/* Every loaded sound, playing instance and stream holds one voice, as each held
+ * a DirectSound software buffer, which had no count limit. Several locations in
+ * one run exceed 256. Loops stop at voice_top / voice_used, not at PCM_MAX. */
+#define PCM_MAX 4096u
 #define PCM_NOTES 64u
 #define PCM_PENDING 64u
 #define DSBCAPS_CTRL3D 0x10u
@@ -37,6 +40,8 @@ typedef struct pcm_voice {
 } pcm_voice;
 
 static pcm_voice voices[PCM_MAX];
+static uint32_t voice_top;   /* one past the highest live voice */
+static uint32_t voice_used;  /* one past the highest voice ever opened */
 static uint32_t loop_count, notify_count, stop_count, missing_reads;
 static int prefer_44100;
 static int banks_known, bank_22, bank_44;
@@ -203,13 +208,12 @@ static void advance_voice(pcm_voice *v, uint32_t frames, pcm_tag_acc *acc, uint3
 void sound_pcm_reset(void)
 {
     PCM_LOCK();
-    uint32_t epoch[PCM_MAX];
-    for (uint32_t i = 0; i < PCM_MAX; ++i) {
+    for (uint32_t i = 0; i < voice_used; ++i) {
         uint32_t next = voices[i].epoch + 1u;
-        epoch[i] = next ? next : 1u;
+        memset(&voices[i], 0, sizeof voices[i]);
+        voices[i].epoch = next ? next : 1u;
     }
-    memset(voices, 0, sizeof voices);
-    for (uint32_t i = 0; i < PCM_MAX; ++i) voices[i].epoch = epoch[i];
+    voice_top = 0;
     loop_count = notify_count = stop_count = missing_reads = 0;
     prefer_44100 = 0;
     pending_n = 0;
@@ -234,7 +238,7 @@ void sound_pcm_probe_read(sound_pcm_probe *out)
     out->stops = stop_count;
     out->missing_reads = missing_reads;
     out->prefer_44100 = prefer_44100;
-    for (uint32_t i = 0; i < PCM_MAX; ++i) {
+    for (uint32_t i = 0; i < voice_top; ++i) {
         if (!voices[i].live) continue;
         ++out->voices;
         if (voices[i].stream) ++out->streams;
@@ -305,6 +309,8 @@ uint32_t sound_pcm_voice_open(void *pcm, uint32_t bytes, uint32_t rate,
     uint32_t slot = 0;
     for (uint32_t i = 0; i < PCM_MAX; ++i) if (!voices[i].live) { slot = i + 1u; break; }
     if (!slot) { PCM_UNLOCK(); return 0; }
+    if (slot > voice_top) voice_top = slot;
+    if (slot > voice_used) voice_used = slot;
     pcm_voice *v = &voices[slot - 1u];
     uint32_t epoch = v->epoch + 1u;
     if (!epoch) epoch = 1u;
@@ -332,6 +338,7 @@ void sound_pcm_voice_close(uint32_t id)
         voices[id - 1u].live = 0;
         voices[id - 1u].playing = 0;
         voices[id - 1u].pcm = NULL;
+        while (voice_top && !voices[voice_top - 1u].live) --voice_top;
     }
     PCM_UNLOCK();
 }
@@ -590,7 +597,7 @@ int void_sound_pcm_render(int16_t *dst, uint32_t frames)
     uint32_t nfired = 0;
     int active = 0;
     PCM_LOCK();
-    for (uint32_t i = 0; i < PCM_MAX; ++i) {
+    for (uint32_t i = 0; i < voice_top; ++i) {
         if (voices[i].live && voices[i].playing) active = 1;
     }
     if (!active) { PCM_UNLOCK(); return 0; }
@@ -600,7 +607,7 @@ int void_sound_pcm_render(int16_t *dst, uint32_t frames)
         if (chunk > 128u) chunk = 128u;
         int32_t mix[128 * 2];
         memset(mix, 0, sizeof mix);
-        for (uint32_t vi = 0; vi < PCM_MAX; ++vi) {
+        for (uint32_t vi = 0; vi < voice_top; ++vi) {
             pcm_voice *v = &voices[vi];
             if (!v->live || !v->playing) continue;
             int audible = 1;

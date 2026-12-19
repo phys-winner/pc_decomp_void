@@ -11,6 +11,7 @@ ALIAS = "port_poema_mono"
 
 def poema_overrides(index_path):
     index = json.loads((ROOT / index_path).read_text(encoding="utf-8"))
+    names = {entry["name"] for container in index["containers"] for entry in container["entries"]}
 
     def exact(name):
         for container in index["containers"]:
@@ -37,6 +38,8 @@ def poema_overrides(index_path):
     assets = [(SCENE, SCENE, scene, patched)]
     for rate in (22, 44):
         original = "Sounds\\poema#%d.ogg" % rate
+        if rate == 22 and original not in names:
+            continue   # an archive without the 22 kHz copies
         data = exact(original)
         packet = data.index(b"\x01vorbis")
         assert data.startswith(b"OggS") and data[packet + 11] == 1

@@ -21,6 +21,12 @@ import pefile
 from lift32_math_legacy import legacy_lines
 
 ROOT=Path(__file__).resolve().parents[1]
+# LF-b: the pre-repair fdivp/fdivrp zero guards. D is one lvalue, repeated.
+_LFB_D=r'([A-Za-z_][\w.]*(?:\[[^\]\n;=]+\]|\([^)\n;=]*\))*)'
+_LFB_LV=r'(?:[A-Za-z_][\w.]*(?:\[[^\]\n;=]+\]|\([^)\n;=]*\))*)'
+_LFB_POP=r'(?:fp_pop\(\)|h5_fpu_cache_pop\(&[^)\n]*\)|\((?:[^()\n]*,\s*)+'+_LFB_LV+r'\))'
+LFB_GUARD=re.compile(
+    r'\{ double _v = '+_LFB_POP+r'; '+_LFB_D+r' = (?:_v == 0\.0 \? \1 : \1 / _v|\1 == 0\.0 \? _v : _v / \1); \}')
 _bootstrap=argparse.ArgumentParser(add_help=False)
 _bootstrap.add_argument('--vendor',type=Path)
 _boot,_=_bootstrap.parse_known_args()
@@ -153,6 +159,19 @@ def codes_for(asm,pc,raw=None):
         if 'g_st_i64[0]' not in prefix:
             prior=current.replace('{ g_st_i64','{ g_st_i64[0] = 0; g_st_i64',1)
             previous.extend((prior,prior[2:-2]))
+    if ins.mnemonic in {'faddp','fsubp','fsubrp','fmulp','fdivp','fdivrp'} and ins.operands and ins.operands[0].reg==capstone.x86.X86_REG_ST0:
+        bodies={'faddp':'_st[0] += _v;', 'fsubp':'_st[0] -= _v;', 'fsubrp':'_st[0] = _v - _st[0];', 'fmulp':'_st[0] *= _v;', 'fdivp':'_st[0] = _v == 0.0 ? _st[0] : _st[0] / _v;', 'fdivrp':'_st[0] = _st[0] == 0.0 ? _v : _v / _st[0];'}
+        body='{ double _v = fp_pop(); '+bodies[ins.mnemonic]+' } '+comment
+        previous += [body, '{ g_st_i64[1] = 0; /* invalidate FILD shadow */ '+body+' }', '{ g_st_i64[0] = 0; g_st_i64[1] = 0; /* invalidate FILD shadow */ '+body+' }']
+    if ins.mnemonic in ('fdivp','fdivrp') and ins.operands and ins.operands[0].reg!=capstone.x86.X86_REG_ST0:
+        # Pre-LF-b emission. The lifter now divides directly; --check rewrites this shape.
+        i=ins.operands[0].reg-capstone.x86.X86_REG_ST0
+        d=f'_st[{i-1}]'
+        if ins.mnemonic=='fdivp':
+            guarded=f'{{ double _v = fp_pop(); {d} = _v == 0.0 ? {d} : {d} / _v; }} {comment}'
+        else:
+            guarded=f'{{ double _v = fp_pop(); {d} = {d} == 0.0 ? _v : _v / {d}; }} {comment}'
+        previous += [guarded, '{ g_st_i64['+str(i)+'] = 0; /* invalidate FILD shadow */ '+guarded+' }']
     if ins.mnemonic=='fstp' and ins.operands[0].type==1:
         previous.append(re.sub(r'fp_occupy\([0-7]\); ','',current))
     if ins.mnemonic in {'fnstsw','fstsw'} and ins.operands and ins.operands[0].type==3:
@@ -279,7 +298,8 @@ def repair_imul_consumers(text,path,verified_bytes=None,layout=None):
                 if 'RECOMP_BACKEDGE' in code:current=re.sub(r'goto (L_[0-9A-F]+);',r'{ RECOMP_BACKEDGE(); goto \1; }',current)
                 indent=re.match(r'[ \t]*',text[start:]).group()
                 first=start+ts[0].start()
-                edits.append((first,end,current.replace('\n',('\r\n' if '\r\n' in text else '\n')+indent)))
+                if pattern(code)!=pattern(current):
+                    edits.append((first,end,current.replace('\n',('\r\n' if '\r\n' in text else '\n')+indent)))
             if mn=='sbb':taint=False
             continue
         # Query actual x86 flag writes rather than an incomplete opcode list.
@@ -364,8 +384,13 @@ def audit_build_trees():
             text=path.read_text(encoding='utf-8')
             for m in COMMENT.finditer(text):
                 mnemonic=m[2]
-                if mnemonic not in required:continue
                 line=text[text.rfind('\n',0,m.start())+1:m.start()]
+                if mnemonic in {'faddp','fsubp','fsubrp','fmulp','fdivp','fdivrp'} and m[3].strip()=='st(0)':
+                    counts['selfpop']+=1
+                    if '_st[0] = _r; (void)fp_pop();' not in line:errors.append(f'{path}:{m[1]}: old self-pop {mnemonic}')
+                if mnemonic in {'fdivp','fdivrp'} and LFB_GUARD.search(line):
+                    errors.append(f'{path}:{m[1]}: LF-b guarded {mnemonic}')
+                if mnemonic not in required:continue
                 counts[mnemonic]+=1
                 if required[mnemonic] not in line:errors.append(f'{path}:{m[1]}: old {mnemonic}')
             for m in TRAP.finditer(text):
@@ -374,7 +399,7 @@ def audit_build_trees():
 def main():
     p=argparse.ArgumentParser();p.add_argument('--check',action='store_true');p.add_argument('--pending-build',action='store_true',help='check canonical source while explicitly marking transformed compile inputs as pending rebuild');p.add_argument('--manifest',type=Path);p.add_argument('--tree',type=Path,action='append');p.add_argument('--jobs',type=int,default=4);p.add_argument('--vendor',type=Path);a=p.parse_args()
     trees=[p.resolve() for p in (a.tree or [ROOT/'generated'])]
-    plans=[];totals=collections.Counter();inventory=[]
+    plans=[];totals=collections.Counter();inventory=[];lfb_left=[]
     paths=sorted({p for tree in trees for p in ([tree] if tree.is_file() else tree.rglob('*')) if p.suffix.lower() in {'.c','.h','.inc','.cpp'}})
     with ProcessPoolExecutor(max_workers=a.jobs) as pool:
         for path,output,counts,n,hashes in pool.map(plan_file,paths):
@@ -382,7 +407,10 @@ def main():
             if counts:inventory.append({'path':str(path.relative_to(ROOT)),'sites':dict(counts),'edits':n,**hashes})
             if n: plans.append((path,output))
             if counts: print(f'{path.relative_to(ROOT)}: {sum(counts.values())} sites, {n} edits',flush=True)
+            checked=(output if output is not None else path.read_bytes()).decode('utf-8')
+            if LFB_GUARD.search(checked): lfb_left.append(str(path))
     build_sites,build_errors=audit_build_trees() if a.check and not a.tree and not a.pending_build else ({},[])
+    if lfb_left: build_errors=list(build_errors)+[f'LF-b guard remains: {p}' for p in lfb_left]
     report={'sites':dict(totals),'files_pending':len(plans),'edits':sum(x['edits'] for x in inventory),'build_sites':build_sites,'build_errors':build_errors,'build_pending':a.pending_build,'inventory':inventory}
     if a.manifest:a.manifest.write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps({k:v for k,v in report.items() if k!='inventory'}))

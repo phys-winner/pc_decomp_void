@@ -840,7 +840,31 @@ void void_fpu_remainder(uint32_t address, int nearest)
         void_lift_trap(address, "unsupported FPREM stack/control word");
     double x = g_st[0], y = g_st[1];
     uint16_t status = 0;
-    if (isnan(x) || isnan(y) || isinf(x) || y == 0.0) {
+    if (isnan(y) || isnan(x)) {
+        /* Quiet an SNaN, then keep the larger fraction. Equal fractions keep
+         * the positive NaN. A single NaN operand is that value, quieted. */
+        uint64_t xb, yb;
+        memcpy(&xb, &x, sizeof xb);
+        memcpy(&yb, &y, sizeof yb);
+        int xn = (xb & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (xb & 0x000fffffffffffffull);
+        int yn = (yb & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (yb & 0x000fffffffffffffull);
+        uint64_t bits;
+        if (xn && yn) {
+            xb |= 0x0008000000000000ull;
+            yb |= 0x0008000000000000ull;
+            uint64_t fx = xb & 0x000fffffffffffffull, fy = yb & 0x000fffffffffffffull;
+            if (fx != fy) bits = fx > fy ? xb : yb;
+            else if ((xb ^ yb) & 0x8000000000000000ull) bits = (xb & 0x8000000000000000ull) ? yb : xb;
+            else bits = xb;
+        } else {
+            bits = (xn ? xb : yb) | 0x0008000000000000ull;
+        }
+        memcpy(&g_st[0], &bits, sizeof bits);
+        g_st_i64[0] = 0;
+        void_fpu_cmp = (int)0x10000u;
+        return;
+    }
+    if (isinf(x) || y == 0.0) {
         /* Masked invalid operation: the x87 "real indefinite" QNaN. */
         uint64_t indefinite = 0xFFF8000000000000ull;
         memcpy(&g_st[0], &indefinite, sizeof indefinite);

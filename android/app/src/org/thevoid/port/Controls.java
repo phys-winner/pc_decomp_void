@@ -1808,7 +1808,7 @@ final class Controls extends FrameLayout implements Choreographer.FrameCallback,
             if (Settings.legacyGame)
                 box.addView(toggle(Settings.T_REFLECTIONS, settings.reflections, v -> settings.reflections = v));
             box.addView(toggle(Settings.T_DEBUG_COMMANDS, settings.debugCommands, v -> settings.debugCommands = v));
-            box.addView(toggle(Settings.T_HEAD_BOB, settings.headBob, v -> settings.headBob = v));
+            box.addView(slider(Settings.T_HEAD_BOB, 0f, 1f, settings.headBob, v -> settings.headBob = v));
             box.addView(toggle(Settings.T_LOOK_ACCEL, settings.lookAccel, v -> settings.lookAccel = v));
             return;
         }

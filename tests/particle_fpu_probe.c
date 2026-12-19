@@ -51,7 +51,8 @@ static void yield_hook(void) {
         g_st_i64[0] ^= INT64_C(0x12345678);
         g_st_i64[7] ^= INT64_C(0x76543210);
         uint64_t bits; memcpy(&bits, g_st + 7, 8); bits ^= UINT64_C(0x10000000); memcpy(g_st + 7, &bits, 8);
-        ++g_fp_top;
+        /* Depth and bias move together: TOP still names the same occupied register. */
+        ++g_fp_top; ++g_fpu_top_bias;
         g_xmm[2].u32[3] ^= 0x12345678u;
         /* The next record can be edited while the machine lock is handed over. */
         if (yield_count == 1) put_float(RECORDS + 24 + 12, 2.5f);

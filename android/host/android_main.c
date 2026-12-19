@@ -1,4 +1,5 @@
 #define PORT_ADPF_IMPLEMENTATION
+#include "sound_pcm.h"
 #include "port_adpf.h"
 /* Android application glue: JNI from GameActivity, the native window, the
  * game thread, touch input in DirectInput scan codes, and an AAudio callback
@@ -670,8 +671,11 @@ static aaudio_data_callback_result_t audio_data(AAudioStream *s, void *user, voi
     if (level_frames >= 48000u * 10u) {
         int32_t xruns = AAudioStream_getXRunCount(s);
         void_audio_note_xrun(xruns);
-        void_log("[audio] last 10 s: peak %d, rms %.0f, underruns %d, queue %s", level_peak,
-                 sqrt(level_sum / (2.0 * level_frames)), (int)xruns, void_audio_queue_name());
+        sound_pcm_probe voices;
+        sound_pcm_probe_read(&voices);
+        void_log("[audio] last 10 s: peak %d, rms %.0f, underruns %d, queue %s, voices %u/%u", level_peak,
+                 sqrt(level_sum / (2.0 * level_frames)), (int)xruns, void_audio_queue_name(),
+                 voices.playing, voices.voices);
         int32_t grown = xruns - window_xruns;
         window_xruns = xruns;
         int32_t size = AAudioStream_getBufferSizeInFrames(s);

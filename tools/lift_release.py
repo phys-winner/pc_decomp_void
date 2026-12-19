@@ -62,7 +62,7 @@ TWINS = (
     # pointer). find_twins would match the reloc-masked body and then raise
     # because the hit is not a lifted function, which aborts --finish.
     # The inlined file-open suffix reads the flag SOUND_MANAGER_INIT writes.
-    # Sound.dll platform (sound_platform.c). Manager init and the five cookie
+    # Sound.dll platform (sound_platform.c). Manager init and the six cookie
     # dtors fail this match on an immediate. pin_sound_exact_bodies checks
     # their Tension bodies and refuses any other address.
     ("Sound", 0x14060CE0, "SOUND_MANAGER_INIT"),
@@ -77,6 +77,7 @@ TWINS = (
     ("Sound", 0x14061710, "SOUND_INST_3D_DTOR"),
     ("Sound", 0x140627E0, "SOUND_INST_2D_DTOR"),
     ("Sound", 0x1400A120, "SOUND_SOURCE_DTOR"),
+    ("Sound", 0x14006A30, "SOUND_SOURCE_2D_DTOR"),
     ("Sound", 0x1405E870, "SOUND_STREAM_CURSOR"),
     ("Sound", 0x1405EB60, "SOUND_STREAM_PLAY"),
     ("Sound", 0x1405E540, "SOUND_CHANNEL_FREQUENCY"),
@@ -383,7 +384,7 @@ def find_compile_transforms(release, spec, generated):
 
 # Tension Sound.dll bodies the reloc/call mask cannot see. Each row is the
 # 2009 VA, the Tension VA, the catalog size, the SHA-256 of that many bytes
-# in the original Tension Sound.dll, and the return instruction. The five
+# in the original Tension Sound.dll, and the return instruction. The six
 # dtors differ by a GS cookie immediate. Manager init is the same size and
 # shape, but the primary DSBUFFERDESC dwFlags immediate is 0x19 in 2009 and
 # 0x11 in 2008; the native ctor does not create that buffer. A content match
@@ -402,6 +403,8 @@ SOUND_EXACT_PINS = (
      "017767cded90abe7a2e15c4260fd6cf56381a4aa9e9b70ba696e06e546abd0ea", b"\xC3"),
     ("SOUND_SOURCE_DTOR", 0x1400A120, 0x1400A2C0, 94,
      "f6a81ccfea77e2f0de25cdff39d878612dec4def2fee7cfd0fc0f635b3c7f2ae", b"\xC3"),
+    ("SOUND_SOURCE_2D_DTOR", 0x14006A30, 0x14006A50, 94,
+     "531c9e77b473374074e77e2688c207dc97980988f78c5f4176879976bb185ef6", b"\xC3"),
 )
 
 

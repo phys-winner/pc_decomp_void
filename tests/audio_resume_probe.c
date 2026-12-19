@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <io.h>
+#include "../../android/host/sound_pcm.h"
 #define access _access
 #define F_OK 0
 static const char *test_profile;
@@ -42,6 +43,7 @@ static AAudioStream streams[256];
 static int creates, closes, writes, sleeps, locked, builder_fail, open_fail, start_fail, write_error, partial;
 static int api28_symbols, usage_lookups, content_lookups, usage_calls, content_calls;
 static char last_log[256];
+void sound_pcm_probe_read(sound_pcm_probe *out) { memset(out, 0, sizeof *out); }
 static void pthread_mutex_lock(pthread_mutex_t *lock) { (void)lock; assert(!locked); locked = 1; }
 static void pthread_mutex_unlock(pthread_mutex_t *lock) { (void)lock; assert(locked); locked = 0; }
 static void usleep(useconds_t us) { assert(!locked && us >= 10000); ++sleeps; }

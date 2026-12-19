@@ -98,6 +98,10 @@ PROBE = r"""
 #define unlink _unlink
 #define F_OK 0
 #define VLOG(...) ((void)0)
+#define pthread_mutex_t SRWLOCK
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+#define pthread_mutex_lock AcquireSRWLockExclusive
+#define pthread_mutex_unlock ReleaseSRWLockExclusive
 static char guest_src[4096];
 #undef GPTR
 #define GPTR(a) (guest_src + (uint32_t)(a))

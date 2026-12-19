@@ -47,6 +47,7 @@ void SOUND_STREAM_DTOR_LIFTED(void);
 void SOUND_INST_3D_DTOR_LIFTED(void);
 void SOUND_INST_2D_DTOR_LIFTED(void);
 void SOUND_SOURCE_DTOR_LIFTED(void);
+void SOUND_SOURCE_2D_DTOR_LIFTED(void);
 #endif
 #include "sound_pcm.h"
 
@@ -74,7 +75,7 @@ static pthread_cond_t route_cv = PTHREAD_COND_INITIALIZER;
 #define ROUTE_UNLOCK() ((void)0)
 #endif
 
-#define PLAT_MAX 256u
+#define PLAT_MAX 4096u  /* one slot per sound, instance and stream; see PCM_MAX */
 #define VT_MANAGER 0x140B1884u
 #define VT_BASE 0x140B0A20u
 #define VT_SOUND 0x140B16ECu
@@ -115,6 +116,8 @@ typedef struct plat_slot {
 } plat_slot;
 
 static plat_slot slots[PLAT_MAX];
+static uint32_t slot_top;   /* one past the highest live slot */
+static uint32_t slot_mark;  /* live count at the last census line */
 static int hook_set;
 static float lis_pos[3];
 static float lis_front[3] = {0.f, 0.f, 1.f};
@@ -180,7 +183,7 @@ static void plat_reject(const char *why)
 static plat_slot *find_key(uint32_t key)
 {
     if (!key) return NULL;
-    for (uint32_t i = 0; i < PLAT_MAX; ++i)
+    for (uint32_t i = 0; i < slot_top; ++i)
         if (slots[i].live && slots[i].key == key) return &slots[i];
     return NULL;
 }
@@ -196,6 +199,7 @@ static plat_slot *take_slot(uint32_t key)
         slots[i].event = -1;
         slots[i].min_d = 1.f;
         slots[i].max_d = 1e9f;
+        if (i >= slot_top) slot_top = i + 1u;
         return &slots[i];
     }
     return NULL;
@@ -204,7 +208,7 @@ static plat_slot *take_slot(uint32_t key)
 static void sync_playing(void)
 {
     PLAT_LOCK();
-    for (uint32_t i = 0; i < PLAT_MAX; ++i) {
+    for (uint32_t i = 0; i < slot_top; ++i) {
         if (!slots[i].live || !slots[i].id) continue;
         slots[i].playing = sound_pcm_voice_playing(slots[i].id);
     }
@@ -550,16 +554,43 @@ static void close_key(uint32_t key)
     s->epoch = 0;
     s->pcm = NULL;
     s->playing = 0;
+    while (slot_top && !slots[slot_top - 1u].live) --slot_top;
     PLAT_UNLOCK();
     if (id) sound_pcm_voice_close(id);
     free(pcm);
+}
+
+/* Voice census: one line per 64 more live voices than ever before, and one when
+ * a voice cannot be bound. */
+static void voice_census(int failed)
+{
+#ifndef SOUND_PLATFORM_TEST
+    uint32_t live = 0, inst = 0, streams = 0;
+    uint64_t bytes = 0;
+    PLAT_LOCK();
+    for (uint32_t i = 0; i < slot_top; ++i) {
+        if (!slots[i].live) continue;
+        uint32_t vt = MEM32(slots[i].key);
+        ++live;
+        bytes += slots[i].bytes;
+        if (slots[i].is_stream) ++streams;
+        else if (vt == VT_INST_3D || vt == VT_INST_2D) ++inst;
+    }
+    int print = failed || live >= slot_mark + 64u;
+    if (print && live > slot_mark) slot_mark = live;
+    PLAT_UNLOCK();
+    if (print) void_log("[audio] voices%s: %u live = %u sounds, %u instances, %u streams, %u KB",
+        failed ? " exhausted" : "", live, live - inst - streams, inst, streams, (uint32_t)(bytes >> 10));
+#else
+    (void)failed;
+#endif
 }
 
 static int bind_pcm(uint32_t key, void *pcm, uint32_t bytes, uint32_t rate,
     uint32_t channels, uint32_t bits, uint32_t flags, int owned, int event, int is_stream)
 {
     uint32_t id = sound_pcm_voice_open(pcm, bytes, rate, channels, bits, flags);
-    if (!id) return 0;
+    if (!id) { voice_census(1); return 0; }
     /* The id is not published yet, so this epoch cannot be reused underneath. */
     uint32_t epoch = sound_pcm_voice_epoch(id);
     if (!epoch) {
@@ -572,6 +603,7 @@ static int bind_pcm(uint32_t key, void *pcm, uint32_t bytes, uint32_t rate,
     if (!s) {
         PLAT_UNLOCK();
         sound_pcm_voice_close(id);
+        voice_census(1);
         return 0;
     }
     if (s->id && s->id != id) sound_pcm_voice_close(s->id);
@@ -590,6 +622,7 @@ static int bind_pcm(uint32_t key, void *pcm, uint32_t bytes, uint32_t rate,
     s->playing = 0;
     s->is_stream = is_stream;
     PLAT_UNLOCK();
+    voice_census(0);
     return 1;
 }
 
@@ -644,7 +677,7 @@ int void_sound_event_playing(int event)
     if (event == SOUND_EVENT_ABSORB && void_touch_harvest_blocked()) return 0;
     int n = 0;
     PLAT_LOCK();
-    for (uint32_t i = 0; i < PLAT_MAX; ++i) {
+    for (uint32_t i = 0; i < slot_top; ++i) {
         plat_slot *s = &slots[i];
         if (s->live && s->playing && s->volume > -10000 && s->event == event) ++n;
     }
@@ -1152,12 +1185,22 @@ void SOUND_INST_2D_DTOR(void)
     FINISH_DTOR(SOUND_INST_2D_DTOR_LIFTED);
 }
 
+/* CSoundNormalBase is a template: the 3D and the 2D sounds have a destructor
+ * each, and both own a voice. */
 void SOUND_SOURCE_DTOR(void)
 {
     uint32_t self = g_ecx;
     close_key(self);
     if (self) MEM32(self + 0xC) = 0;
     FINISH_DTOR(SOUND_SOURCE_DTOR_LIFTED);
+}
+
+void SOUND_SOURCE_2D_DTOR(void)
+{
+    uint32_t self = g_ecx;
+    close_key(self);
+    if (self) MEM32(self + 0xC) = 0;
+    FINISH_DTOR(SOUND_SOURCE_2D_DTOR_LIFTED);
 }
 
 void SOUND_CHANNEL_VOLUME(void)

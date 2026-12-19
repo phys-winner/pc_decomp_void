@@ -93,7 +93,7 @@ static void yield_hook(void) {
         memcpy(g_st+7,&bits,8);
         g_st_i64[0] ^= INT64_C(0x11223344);
         g_st_i64[7] ^= INT64_C(0x55667788);
-        ++g_fp_top;
+        ++g_fp_top; ++g_fpu_top_bias; /* TOP still names the same occupied register */
     }
 }
 

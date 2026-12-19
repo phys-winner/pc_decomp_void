@@ -43,8 +43,10 @@ def main():
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../android/host/sound_pcm.h"
 static _Atomic int audio_paused;
 static void void_log(const char *fmt, ...) { (void)fmt; }
+void sound_pcm_probe_read(sound_pcm_probe *out) { memset(out, 0, sizeof *out); }
 static uint32_t void_audio_callback_fill(int16_t *dst, uint32_t frames) {
     if (dst && frames) memset(dst, 0, (size_t)frames * 2u * sizeof(int16_t));
     return frames;

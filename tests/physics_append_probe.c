@@ -36,15 +36,16 @@ static unsigned char memory[32768],initial[32768],wanted[32768];
 static uint32_t random_state=0xa1287bcdu;
 static uint32_t random32(void) {random_state^=random_state<<13;random_state^=random_state>>17;random_state^=random_state<<5;return random_state;}
 static unsigned cases;
-typedef struct {uint32_t regs[8],flags[4],mxcsr; xmm_t xmm[8];uint64_t mm[8];double st[8];int64_t shadow[8];int top;uint16_t cw;} snapshot;
-static snapshot state(void) {snapshot s={0};uint32_t r[]={g_eax,g_ecx,g_edx,g_ebx,g_esp,g_ebp,g_esi,g_edi},f[]={g_flag_k,g_flag_a,g_flag_b,g_flag_cf};memcpy(s.regs,r,sizeof r);memcpy(s.flags,f,sizeof f);memcpy(s.xmm,g_xmm,sizeof g_xmm);memcpy(s.mm,g_mm,sizeof g_mm);memcpy(s.st,g_st,sizeof g_st);memcpy(s.shadow,g_st_i64,sizeof g_st_i64);s.top=g_fp_top;s.cw=g_fpu_cw;s.mxcsr=g_mxcsr;return s;}
-static void restore(snapshot s) {g_eax=s.regs[0];g_ecx=s.regs[1];g_edx=s.regs[2];g_ebx=s.regs[3];g_esp=s.regs[4];g_ebp=s.regs[5];g_esi=s.regs[6];g_edi=s.regs[7];g_flag_k=s.flags[0];g_flag_a=s.flags[1];g_flag_b=s.flags[2];g_flag_cf=s.flags[3];memcpy(g_xmm,s.xmm,sizeof g_xmm);memcpy(g_mm,s.mm,sizeof g_mm);memcpy(g_st,s.st,sizeof g_st);memcpy(g_st_i64,s.shadow,sizeof g_st_i64);g_fp_top=s.top;g_fpu_cw=s.cw;g_mxcsr=s.mxcsr;}
+typedef struct {uint32_t regs[8],flags[4],mxcsr; xmm_t xmm[8];uint64_t mm[8];double st[8];int64_t shadow[8];int top,comparison;uint16_t cw,sw,tw;unsigned bias;} snapshot;
+static snapshot state(void) {snapshot s={0};uint32_t r[]={g_eax,g_ecx,g_edx,g_ebx,g_esp,g_ebp,g_esi,g_edi},f[]={g_flag_k,g_flag_a,g_flag_b,g_flag_cf};memcpy(s.regs,r,sizeof r);memcpy(s.flags,f,sizeof f);memcpy(s.xmm,g_xmm,sizeof g_xmm);memcpy(s.mm,g_mm,sizeof g_mm);memcpy(s.st,g_st,sizeof g_st);memcpy(s.shadow,g_st_i64,sizeof g_st_i64);s.top=g_fp_top;s.cw=g_fpu_cw;s.sw=g_fpu_sw;s.tw=g_fpu_tw;s.bias=g_fpu_top_bias;s.comparison=void_fpu_cmp;s.mxcsr=g_mxcsr;return s;}
+static void restore(snapshot s) {g_eax=s.regs[0];g_ecx=s.regs[1];g_edx=s.regs[2];g_ebx=s.regs[3];g_esp=s.regs[4];g_ebp=s.regs[5];g_esi=s.regs[6];g_edi=s.regs[7];g_flag_k=s.flags[0];g_flag_a=s.flags[1];g_flag_b=s.flags[2];g_flag_cf=s.flags[3];memcpy(g_xmm,s.xmm,sizeof g_xmm);memcpy(g_mm,s.mm,sizeof g_mm);memcpy(g_st,s.st,sizeof g_st);memcpy(g_st_i64,s.shadow,sizeof g_st_i64);g_fp_top=s.top;g_fpu_cw=s.cw;g_fpu_sw=s.sw;g_fpu_tw=s.tw;g_fpu_top_bias=s.bias;void_fpu_cmp=s.comparison;g_mxcsr=s.mxcsr;}
 static void initialize(unsigned used,unsigned remaining,uint32_t first,uint32_t second) {
     for(unsigned i=0;i<sizeof memory;i++) memory[i]=(unsigned char)random32();
     g_eax=random32();g_ecx=OBJECT;g_edx=random32();g_ebx=random32();g_esp=SP;g_ebp=random32();g_esi=random32();g_edi=random32();
     g_flag_k=FK_EFLAGS;g_flag_a=random32()&0x8d5u;g_flag_b=0;g_flag_cf=random32()&1;
     for(unsigned i=0;i<8;i++) {for(unsigned j=0;j<4;j++)g_xmm[i].u32[j]=random32();g_mm[i]=((uint64_t)random32()<<32)|random32();g_st[i]=(double)(int32_t)random32();g_st_i64[i]=(int64_t)g_mm[i];}
-    g_fp_top=3;g_fpu_cw=0x37f;g_mxcsr=0x1f80;
+    g_fp_top=(int)(random32()%8);g_fpu_cw=0x37f;void_fpu_cmp=0x10000|(int)(random32()&0x4700);g_fpu_sw=(uint16_t)(random32()&0x827f);g_fpu_top_bias=random32()&7;g_fpu_tw=0xffff;
+    for(int i=0;i<g_fp_top;i++)g_fpu_tw&=(uint16_t)~(3u<<(2*((g_fpu_top_bias-(unsigned)g_fp_top+(unsigned)i)&7)));g_mxcsr=0x1f80;
     MEM32(OBJECT+20)=BEGIN;MEM32(OBJECT+24)=BEGIN+used*28;MEM32(OBJECT+28)=BEGIN+(used+remaining)*28;
     MEM32(SP)=0x30000000;MEM32(SP+4)=first;MEM32(SP+8)=second;MEM32(SP+12)=random32();
     for(unsigned i=0;i<3;i++){MEM32(first+i*4)=random32()&0xfeffffffu;MEM32(second+i*4)=random32()&0xfeffffffu;}

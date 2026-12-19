@@ -144,8 +144,8 @@ TEXTS["pl"] = {'tab': 'Dodatkowe',
  'run': 'Bieg przy pełnym wychyleniu drążka',
  'cursor': 'Ukryj kursor gry',
  'intro': 'Pomiń filmy początkowe',
- 'bob': 'Kołysanie kamery przy chodzeniu',
- 'accel': 'Szybsze obroty przy szybkich przesunięciach',
+ 'bob': 'Kołysanie kamery',
+ 'accel': 'Szybsze obroty przy szybkim ruchu',
  'decimal': ',',
  'next': 'Następna strona',
  'back': 'Poprzednia strona',
@@ -232,10 +232,11 @@ def pages(t):
          Slider("PortButtonSize", t["size"], 100, lo=70, hi=150, step=10, suffix=" %"),
          Slider("PortButtonOpacity", t["opacity"], 60, lo=25, hi=95, step=5, suffix=" %"),
          Slider("PortPicker", t["picker"], 2, kind="list", values=[0, 1, 2], names=[t["strip"], t["fan"], t["both"]])],
-        [Check("PortGyroInvertV", t["gyro_invert_v"], True),
+        # Not the earlier check box's PortHeadBob: a stored 0 there was its default.
+        [Slider("PortHeadBobScale", t["bob"], 100, lo=0, hi=100, step=10, suffix=" %"),
+         Check("PortGyroInvertV", t["gyro_invert_v"], True),
          Check("PortLeftHanded", t["left"], False),
          Check("PortHideCursor", t["cursor"], True),
-         Check("PortHeadBob", t["bob"], False),
          Check("PortVibration", t["vibration"], True),
          Check("PortLookAccel", t["accel"], True)])
     third = (
@@ -594,7 +595,8 @@ def build_ctor(module, s, page, ctx, others):
     for column, x in ((page["rows"][0], LEFT_X), (page["rows"][1], RIGHT_X)):
         # Six or seven check boxes fit only closer together, a little higher up.
         long_column = len(column) > 5
-        y = TOP_Y + (20 if long_column else 0)
+        # (a slider's title there would run into the tab's painted letter).
+        y = TOP_Y + (20 if long_column and not isinstance(column[0], Slider) else 0)
         check_pitch = 100 if long_column else CHECK_PITCH
         for row in column:
             if isinstance(row, Slider):

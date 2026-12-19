@@ -112,7 +112,8 @@ void PHYSX_DEBUG_LINE(void)
             PHYSX_DEBUG_LINE_LIFTED();
             return;
         }
-    /* Finite float loads/stores are exact; each x87 push/pop only clears slot 7. */
+    /* Finite float loads/stores are exact; every push/pop pair uses the
+     * same free register, which keeps the last coordinate after its pop (as x87 does). */
     MEM32(stack - 4) = g_ebp;
     MEM32(stack - 36) = g_esi;
     MEM32(stack - 40) = g_edi;
@@ -121,8 +122,11 @@ void PHYSX_DEBUG_LINE(void)
     g_ecx = MEM32(stack + 12);
     MEM32(end + 24) = g_ecx;
     MEM32(object + 24) = end + 28u;
-    g_st[7] = 0;
+    float last;
+    memcpy(&last, &coordinates[5], sizeof last);
+    g_st[7] = last;
     g_st_i64[7] = 0;
+    lift32_clear_c1();
     g_eax = end;
     g_esp = stack + 16u;
     g_flag_k = FK_ADD;

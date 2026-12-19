@@ -83,7 +83,8 @@ NATIVE_OVERRIDES = (
     "sub_14062840",   # 2D instance
     "sub_14061710",   # 3D instance dtor
     "sub_140627E0",   # 2D instance dtor
-    "sub_1400A120",   # source dtor
+    "sub_1400A120",   # 3D source dtor
+    "sub_14006A30",   # 2D source dtor
     "sub_1405E870",   # stream cursor
     "sub_1405EB60",   # stream play
     "sub_1405E540",   # streaming-channel frequency

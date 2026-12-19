@@ -43,7 +43,7 @@ for index, edition in INDEXES.items():
         assert TEXTS[language]["tab"].encode("utf-16le") in module.pool
         for page, apply in enumerate(info["applies"]):
             for position in (0, 1):
-                settings, labels, saved = {}, {}, []
+                settings, labels, saved = {'PortSound44Only': {'asInt': 0}}, {}, []
                 def control(name, *args):
                     if name == "getSliderValue": return float(position)
                     if name == "getCheckBoxState": return bool(position)

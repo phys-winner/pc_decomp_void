@@ -257,7 +257,10 @@ static void dtor_source(uint32_t self)
 {
     begin();
     g_ecx = self;
-    SOUND_SOURCE_DTOR();
+    /* As in the game: each sound class has its own destructor. */
+    if (MEM32(self) == VT_2D) SOUND_SOURCE_2D_DTOR();
+    else SOUND_SOURCE_DTOR();
+    assert(!find_key(self));
 }
 
 static void check_flags(void)

@@ -37,7 +37,8 @@ final class Settings {
     /* Additional settings. Render scale, the interface scale and the
      * configurator's values apply when the game starts. The picture always
      * fills the screen (Hor+). */
-    boolean skipIntro, hideCursor, headBob;
+    boolean skipIntro, hideCursor;
+    float headBob;         /* the walking camera's bob: 0 none .. 1 the game's own */
     boolean lookAccel;     /* quick swipes turn further */
     boolean invertGyroVertical;   /* the gyroscope's vertical look inverted (default on); horizontal is always inverted */
     boolean touchHelpShown;   /* the gestures were shown once (the main menu's first coming) */
@@ -72,7 +73,9 @@ final class Settings {
         vibration = prefs.getBoolean("vibration", true);
         skipIntro = prefs.getBoolean("skipIntro", false);
         hideCursor = prefs.getBoolean("hideCursor", true);
-        headBob = prefs.getBoolean("headBob", false);
+        /* Earlier versions stored a switch, off by default and without effect ("headBob",
+         * PortHeadBob): its value says nothing about the player's wish and is not read. */
+        headBob = bounded(prefs.getFloat("headBobScale", 1f), 1f, 0f, 1f);
         lookAccel = prefs.getBoolean("lookAccel", true);
         invertGyroVertical = prefs.getBoolean("gyroInvertV", true);
         colorPicker = prefs.getInt("colorPicker", PICK_BOTH);
@@ -135,7 +138,7 @@ final class Settings {
             .putFloat("buttonScale", buttonScale).putFloat("buttonOpacity", buttonOpacity)
             .putBoolean("gyro", gyro).putBoolean("leftHanded", leftHanded).putBoolean("runAtEdge", runAtEdge)
             .putBoolean("vibration", vibration).putBoolean("skipIntro", skipIntro).putBoolean("hideCursor", hideCursor)
-            .putBoolean("headBob", headBob).putBoolean("lookAccel", lookAccel)
+            .putFloat("headBobScale", headBob).putBoolean("lookAccel", lookAccel)
             .putBoolean("gyroInvertV", invertGyroVertical).putInt("colorPicker", colorPicker)
             .putFloat("fieldOfView", fieldOfView).putFloat("veinBrightness", veinBrightness)
             .putBoolean("debugCommands", debugCommands).putBoolean("touchAdaptations", touchAdaptations)
@@ -163,7 +166,7 @@ final class Settings {
         m.put("PortVibration", b(vibration));
         m.put("PortSkipIntro", b(skipIntro));
         m.put("PortHideCursor", b(hideCursor));
-        m.put("PortHeadBob", b(headBob));
+        m.put("PortHeadBobScale", Integer.toString(Math.round(headBob * 100)));
         m.put("PortLookAccel", b(lookAccel));
         m.put("PortGyroInvertV", b(invertGyroVertical));
         m.put("PortPicker", Integer.toString(colorPicker));
@@ -215,7 +218,7 @@ final class Settings {
         vibration = readB(xml, "PortVibration", vibration);
         skipIntro = readB(xml, "PortSkipIntro", skipIntro);
         hideCursor = readB(xml, "PortHideCursor", hideCursor);
-        headBob = readB(xml, "PortHeadBob", headBob);
+        headBob = readF(xml, "PortHeadBobScale", headBob * 100, 0, 100) / 100f;
         lookAccel = readB(xml, "PortLookAccel", lookAccel);
         invertGyroVertical = readB(xml, "PortGyroInvertV", invertGyroVertical);
         colorPicker = readI(xml, "PortPicker", colorPicker, 0, 2);

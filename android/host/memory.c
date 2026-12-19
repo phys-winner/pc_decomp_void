@@ -36,7 +36,7 @@ static uint32_t page_alloc[PAGES];     /* allocation base (VA >> 12), 0 if free 
 static uint16_t alloc_protect[PAGES];  /* initial protection, valid at the base */
 static uint8_t granule_used[GRANULES];
 static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint32_t guest_user_top = GUEST_USER_TOP;
+uint32_t void_guest_user_top = 0x7FFE0000u;
 /* Guest pages are 4 KiB; the host's may be larger (16 KiB kernels: Pixel
  * phones with Android 15 and later). mprotect and madvise take whole host
  * pages, so a host page carries the most open protection of the guest
@@ -44,13 +44,13 @@ static uint32_t guest_user_top = GUEST_USER_TOP;
 static uint32_t host_page = 4096;
 void void_files_note_protect(uint32_t address, uint32_t size, uint32_t protect);
 
-uint32_t void_vm_user_top(void) { return guest_user_top; }
+uint32_t void_vm_user_top(void) { return void_guest_user_top; }
 
 uint32_t void_vm_available(void)
 {
     uint32_t free_granules = 0;
     pthread_mutex_lock(&vm_lock);
-    for (uint32_t g = 1; g < (guest_user_top >> 16); ++g) free_granules += !granule_used[g];
+    for (uint32_t g = 1; g < (void_guest_user_top >> 16); ++g) free_granules += !granule_used[g];
     pthread_mutex_unlock(&vm_lock);
     return free_granules << 16;
 }
@@ -58,7 +58,7 @@ uint32_t void_vm_available(void)
 int void_guest_reserve(void)
 {
     const char *large_address = getenv("PORT_OPTION_LARGE_ADDRESS_AWARE");
-    guest_user_top = large_address && (!strcmp(large_address, "1") || !strcmp(large_address, "true"))
+    void_guest_user_top = large_address && (!strcmp(large_address, "1") || !strcmp(large_address, "true"))
         ? 0xFFFE0000u : 0x7FFE0000u;
     void *want = (void *)(uintptr_t)VOID_GUEST_BASE;
     void *got = mmap(want, VOID_GUEST_SPAN, PROT_NONE,
@@ -82,7 +82,7 @@ int void_guest_reserve(void)
     /* Synthetic thunk VAs: reserved, never accessible. */
     for (uint32_t g = GUEST_THUNK_BASE >> 16; g < (GUEST_THUNK_LIMIT >> 16); ++g) granule_used[g] = 1;
     /* Everything above the user top stays unavailable. */
-    for (uint32_t g = guest_user_top >> 16; g < GRANULES; ++g) granule_used[g] = 1;
+    for (uint32_t g = void_guest_user_top >> 16; g < GRANULES; ++g) granule_used[g] = 1;
     void_log("[void] guest window %p..%p reserved", want, (void *)((uintptr_t)want + VOID_GUEST_SPAN));
     return 1;
 }
@@ -110,7 +110,7 @@ static int valid_protect(uint32_t protect)
 
 static int valid_vm_range(uint32_t address, uint32_t size)
 {
-    if (address >= guest_user_top || (uint64_t)address + size > guest_user_top) {
+    if (address >= void_guest_user_top || (uint64_t)address + size > void_guest_user_top) {
         void_set_last_error(ERROR_INVALID_ADDRESS_);
         return 0;
     }
@@ -121,7 +121,7 @@ static uint32_t find_free(uint32_t size, int top_down)
 {
     uint32_t need = (uint32_t)(((uint64_t)size + GUEST_GRANULARITY - 1) / GUEST_GRANULARITY);
     if (!need) return 0;
-    uint32_t limit = guest_user_top >> 16;
+    uint32_t limit = void_guest_user_top >> 16;
     if (top_down) {
         uint32_t run = 0;
         for (uint32_t g = limit; g-- > 1;) {
@@ -215,7 +215,7 @@ static int commit_pages(uint32_t first, uint32_t last, uint32_t protect, uint32_
 static int reserve_exact(uint32_t address, uint32_t size, uint32_t protect)
 {
     uint32_t g0 = address >> 16, g1 = (uint32_t)(((uint64_t)address + size + GUEST_GRANULARITY - 1) >> 16);
-    if ((address & (GUEST_GRANULARITY - 1)) || g1 > (guest_user_top >> 16) || g1 <= g0) return 0;
+    if ((address & (GUEST_GRANULARITY - 1)) || g1 > (void_guest_user_top >> 16) || g1 <= g0) return 0;
     for (uint32_t g = g0; g < g1; ++g) if (granule_used[g]) return 0;
     for (uint32_t g = g0; g < g1; ++g) granule_used[g] = 1;
     uint32_t pages = (uint32_t)(((uint64_t)size + GUEST_PAGE - 1) / GUEST_PAGE);
@@ -376,13 +376,13 @@ int void_vm_protect(uint32_t address, uint32_t size, uint32_t protect, uint32_t 
 
 uint32_t void_vm_query(uint32_t address, uint32_t info)
 {
-    if (address >= guest_user_top || !void_vm_writable(info, 28)) { void_set_last_error(ERROR_INVALID_PARAMETER_); return 0; }
+    if (address >= void_guest_user_top || !void_vm_writable(info, 28)) { void_set_last_error(ERROR_INVALID_PARAMETER_); return 0; }
     pthread_mutex_lock(&vm_lock);
     uint32_t page = address >> 12;
     uint8_t state = page_state[page];
     uint32_t base_page = page_alloc[page];
     uint16_t protect = page_protect[page];
-    uint32_t limit = guest_user_top >> 12;
+    uint32_t limit = void_guest_user_top >> 12;
     uint32_t p = page;
     int thunk = page >= (GUEST_THUNK_BASE >> 12) && page < (GUEST_THUNK_LIMIT >> 12);
     if (thunk) {
@@ -416,7 +416,7 @@ uint32_t void_vm_query(uint32_t address, uint32_t info)
 /* MapViewOfFile: a fresh reservation with the file mapped over it. */
 uint32_t void_vm_map_file(int fd, uint64_t offset, uint32_t size, int writable, int shared)
 {
-    if (!size || size > guest_user_top) return 0;
+    if (!size || size > void_guest_user_top) return 0;
     pthread_mutex_lock(&vm_lock);
     uint32_t span = (size + GUEST_PAGE - 1) & ~(GUEST_PAGE - 1);
     uint32_t base = find_free(span, 0);

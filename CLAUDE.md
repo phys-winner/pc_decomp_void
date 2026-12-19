@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-Current release: **0.6-dev**, Android `versionCode=9` (2026-12-13).
+Current release: **1.0-release**, Android `versionCode=10` (2026-12-19).
 The signed APK, SHA-256 sidecar and release receipt are in `pub/`.
-Build and validation logs are in `build/release-0.6-dev/`.
+Build and validation logs are in `build/release-1.0-release/`.
 The r6 candidate descriptions below are historical device evidence;
 this release does not establish new gameplay acceptance. Tension items 23/24 remain open.
 
@@ -122,8 +122,8 @@ input fails with FileNotFoundError, which is an environment gap, not a regressio
   `generated/<release>/release_overrides.h` from the release's twins of the 2009 bodies (same bytes but for
   relocated fields and outside branches, found by content; `TWINS` there), so an override whose twin is
   missing simply is not compiled for that release. Shared modules (the lifted compiler) come from the 2009 stage.
-  The current Tension finish is deterministic: 101938 dispatch entries, 82 native overrides, 59 twins.
-  Five Sound destructors differ by a GS cookie and are pinned when the original Sound.dll digest matches;
+  The current Tension finish is deterministic: 101938 dispatch entries, 85 native overrides, 62 twins.
+  Six Sound destructors differ by a GS cookie and are pinned when the original Sound.dll digest matches;
   `SOUND_MANAGER_INIT` is pinned because the primary buffer flags differ (`0x19` / `0x11`). The native
   constructor does not create that buffer. `sub_140602C0` is not a lifted function and is not an override.
 - **Host** (`android/host`): Win32 APIs, threads, files/VFS (`files.c`), COM objects (`com.c`),
@@ -161,8 +161,10 @@ input fails with FileNotFoundError, which is an environment gap, not a regressio
   (e.g. `console /go 18`, `camera N`, `move dx dy`); `[location]`, `[gl] frame` and `[camera]` lines in
   void.log are what the benchmark scripts read.
 - **Shaders**: The APK stores `assets/void_shaderlib.bin` (ZIP_STORED) from
-  `build/shaderlib/void_shaderlib_native.bin`, 185262464 bytes, SHA-256
-  `c1e156fd4302a9c98a5657fc45b2a2bf4d411ac13f143f7dde829e6cfd153e4c` (magic `VSLN`).
+  `build/shaderlib/void_shaderlib_native.bin`, 189036090 bytes, SHA-256
+  `1e05e99c1f1c998fe278093818a0a4f3a9cab399802adcb8e66a4e5da820929e` (magic `VSLN`).
+  `python -B tools/build_shader_cache.py --packed` compiles the packed finals (flags 0x8410) of the
+  collected preliminary requests (0x4412); `tools/shader_layouts.py` holds the renderer's packing rule.
   `python -B tools/shaderlib_native.py --runtime-results` indexes retained PC stage compiler
   answers and compiles both editions' Sprout (tree) preliminary SM3, final SM3 and fallback SM2 requests offline.
   GLSL ES and SPIR-V are compressed, deduplicated and decoded into a 48-slot cache keyed by

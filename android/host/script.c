@@ -26,7 +26,8 @@
  *   sound <land|damage|absorb> [0|1]
  *                         as if the sound played (testing the layer's vibration);
  *                         "absorb 1" plays on until "absorb 0"
- *   profile               write the PGO profile (instrumented builds; LLVM_PROFILE_FILE)
+ *   profile               write the PGO profile (instrumented builds) to $LLVM_PROFILE_FILE,
+ *                         or <data>/pgo-<pid>.profraw without it (the APK)
  *   quit                  end the process (writing the profile first)
  * '#' starts a comment.
  *
@@ -52,10 +53,17 @@ void void_renderer_native_enable(int enabled);
 void void_physics_native_enable(int enabled);
 /* Present in a build instrumented for PGO (tools/build_android.py --pgo-generate). */
 extern int __llvm_profile_write_file(void) __attribute__((weak));
+extern void __llvm_profile_set_filename(const char *) __attribute__((weak));
 
 static void write_profile(void)
 {
-    if (__llvm_profile_write_file) void_log("[script] profile written (%d)", __llvm_profile_write_file());
+    if (!__llvm_profile_write_file) return;
+    static char path[600];      /* the profile runtime keeps the pointer */
+    if (__llvm_profile_set_filename && !getenv("LLVM_PROFILE_FILE")) {
+        snprintf(path, sizeof path, "%s/pgo-%d.profraw", void_data_dir(), (int)getpid());
+        __llvm_profile_set_filename(path);
+    }
+    void_log("[script] profile written (%d) %s", __llvm_profile_write_file(), path);
 }
 
 typedef struct { double at; char action[16]; int a, b, c; double seconds; char text[512]; uint32_t force_tags; } script_event;

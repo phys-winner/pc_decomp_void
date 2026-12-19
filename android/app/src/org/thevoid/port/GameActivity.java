@@ -208,10 +208,10 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         nativeSetReflections(settings.reflections);   /* water mirrors (renderer_native.c) */
         nativeConsoleCommand("setting PortTouchInput " + ((controls != null ? controls.touchAdaptations() : settings.touchAdaptations) ? "1" : "0"));
         /* Head bobbing is read from the game's own Settings by a player.bin
-         * patch (per jump), so a change must reach the live Settings, not only
+         * patch (every tick), so a change must reach the live Settings, not only
          * settings.xml: the layer's own menu otherwise left it untouched and
-         * the switch seemed to do nothing. */
-        nativeConsoleCommand("setting PortHeadBob " + (settings.headBob ? "1" : "0"));
+         * the setting seemed to do nothing. */
+        nativeConsoleCommand("setting PortHeadBobScale " + Math.round(settings.headBob * 100));
     }
 
     /** Called after the game saves an FPS choice from its options. */

@@ -39,6 +39,7 @@ void void_touch_harvest_begin(void) { abort(); }
 void SOUND_MANAGER_DTOR_LIFTED(void) { abort(); }
 void SOUND_STREAM_DTOR_LIFTED(void) { abort(); }
 void SOUND_SOURCE_DTOR_LIFTED(void) { abort(); }
+void SOUND_SOURCE_2D_DTOR_LIFTED(void) { abort(); }
 void SOUND_INST_3D_DTOR_LIFTED(void) { abort(); }
 void SOUND_INST_2D_DTOR_LIFTED(void) { abort(); }
 

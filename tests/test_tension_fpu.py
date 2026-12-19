@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import build_android as build
 from build_x86_incremental import compiler_environment
 from lift_release import find_compile_transforms, load_release
+from test_particle_fpu import cpu_x87_helpers
 from test_local_fpu import function
 
 
@@ -62,6 +63,7 @@ def main():
         upstream, re.M | re.S)[0].replace(name, renamed, 1)
         for result, name, renamed in (("void", "fp_push_impl", "oracle_fp_push"),
                                      ("double", "fp_pop_impl", "oracle_fp_pop")))
+    helpers = cpu_x87_helpers(helpers)
     oracle_prefix = helpers + "\n#undef fp_push\n#undef fp_pop\n#define fp_push(v) oracle_fp_push(_st, &_fp_top, (v))\n#define fp_pop() oracle_fp_pop(_st, &_fp_top)\n"
     oracle_suffix = "\n#undef fp_push\n#undef fp_pop\n#define fp_push(v) fp_push_impl(_st, &_fp_top, (v))\n#define fp_pop() fp_pop_impl(_st, &_fp_top)\n"
     image = build.Image(ROOT / "generated/tension/input/RendererD3D.dll")
@@ -118,7 +120,7 @@ def main():
                 source.write_text(selected)
                 executable = source.with_suffix(".exe")
                 command = [str(build.CLANG), "--target=x86_64-pc-windows-msvc", "-fuse-ld=link", "-O2", "-std=c11",
-                    "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-DRECOMP_TRACE", "-DRECOMP_YIELD_EVERY=1",
+                    "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-Iandroid/runtime", "-DRECOMP_TRACE", "-DRECOMP_YIELD_EVERY=1",
                     *(["-DRECOMP_LOCAL_REGS"] if local else []), *(["-DRECOMP_PLAIN_MEMORY"] if plain else []), str(source), "-o", str(executable)]
                 built = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
                 source.with_suffix(".compile.log").write_text(built.stdout + built.stderr)

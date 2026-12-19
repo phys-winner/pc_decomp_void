@@ -52,7 +52,7 @@ def main():
     manifest = ET.parse(ROOT / "android/app/AndroidManifest.xml").getroot()
     ns = "{http://schemas.android.com/apk/res/android}"
     version, code = manifest.get(ns + "versionName"), manifest.get(ns + "versionCode")
-    assert re.fullmatch(r"0\.\d+(?:\.\d+)?-dev", version), "development version format"
+    assert re.fullmatch(r"0\.\d+(?:\.\d+)?-dev|[1-9]\d*\.\d+(?:\.\d+)?-release", version), "version format"
     assert re.fullmatch(r"[1-9]\d*", code), "positive Android version code"
     badging = run(TOOLS / "aapt2.exe", "dump", "badging", path).stdout
     assert f"versionCode='{code}'" in badging and f"versionName='{version}'" in badging

@@ -31,6 +31,7 @@ PAIRS = (
     ("sub_14061710", "sub_14061960", "SOUND_INST_3D_DTOR", True),
     ("sub_140627E0", "sub_14062A30", "SOUND_INST_2D_DTOR", True),
     ("sub_1400A120", "sub_1400A2C0", "SOUND_SOURCE_DTOR", True),
+    ("sub_14006A30", "sub_14006A50", "SOUND_SOURCE_2D_DTOR", True),
     ("sub_1405E870", "sub_1405EAC0", "SOUND_STREAM_CURSOR", False),
     ("sub_1405EB60", "sub_1405EDB0", "SOUND_STREAM_PLAY", False),
     ("sub_1405E540", "sub_1405E790", "SOUND_CHANNEL_FREQUENCY", False),

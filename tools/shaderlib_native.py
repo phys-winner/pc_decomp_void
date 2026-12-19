@@ -731,10 +731,13 @@ def append_native(library: Path, pieces, extra_idents, extra_errors=(), extra_fa
     for ident_key, err_path in extra_errors:
         if ident_key in ident_keys:
             continue
-        text = Path(err_path).read_bytes()
+        text, hr = Path(err_path).read_bytes(), 0x80004005
+        if text.startswith(b"hr="):         # shader_compile_requests.c; its compiler names the source <cwd>\memory
+            first, _, text = text.partition(b"\n")
+            hr, text = int(first[3:], 16), text.replace(str(ROOT).encode() + b"\\", b"")
         if not text.endswith(b"\0"):
             text += b"\0"
-        err_rows.append(0x80004005)
+        err_rows.append(hr)
         err_text.append(text)
         ident_rows.append((ident_key, len(err_rows) - 1, 1))
         ident_keys.add(ident_key)
@@ -950,7 +953,7 @@ def _merge_result_dirs(library: Path, directories, defer=()) -> None:
 
 def merge_runtime_results(library: Path, results: Path) -> None:
     """Include ordinary PC compiler captures and the renderer-generated Sprout variants."""
-    from build_shader_cache import build_tool, sprout_shaders
+    from build_shader_cache import build_tool, rejected_finals, sprout_shaders
     from build_shaderlib import parse_request
     if not results.is_dir():
         raise SystemExit(f"missing runtime shader results: {results}")
@@ -980,6 +983,13 @@ def merge_runtime_results(library: Path, results: Path) -> None:
             (answers / name).replace(sm2_answers / name)
         _merge_result_dirs(library, (results, answers), defer=sm2_keys)
         _merge_result_dirs(library, (sm2_answers,))
+    rejected = rejected_finals()
+    data = library.read_bytes()
+    programs = {f"{key:016x}" for key, _, flags in
+                struct.iter_unpack("<QII", data[_u32(data, 24):][:_u32(data, 8) * 16]) if flags == 0}
+    if programs & rejected.keys():
+        raise SystemExit(f"rejected finals have programs: {sorted(programs & rejected.keys())[:4]}")
+    append_native(library, (), (), [(int(key, 16), path) for key, path in sorted(rejected.items())])
     data = library.read_bytes()
     nident, nprog, nmat, nerr = struct.unpack_from("<4I", data, 8)
     nfamily, _, nmod, mod_off = struct.unpack_from("<4I", data, 48)

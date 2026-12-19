@@ -30,8 +30,13 @@ extern int void_verbose;
 /* ---------------------------------------------------------- guest memory */
 #define GUEST_PAGE 0x1000u
 #define GUEST_GRANULARITY 0x10000u
-/* Windows hands a non-large-address-aware process 2 GiB; stay below it. */
-#define GUEST_USER_TOP 0x7FFE0000u
+/* The exclusive end of user addresses, chosen once by void_guest_reserve:
+ * 0x7FFE0000, what Windows hands a process that is not large-address aware,
+ * or 0xFFFE0000 with the large address space (the launcher's default on phones
+ * with 5 GiB or more). Native overrides bound guest pointers by it: a fixed
+ * 2 GiB here sent every structure allocated above it to the lifted code. */
+extern uint32_t void_guest_user_top;
+#define GUEST_USER_TOP void_guest_user_top
 /* Synthetic import / COM method VAs: never executed, only dispatched. */
 #define GUEST_THUNK_BASE 0x7FF00000u
 #define GUEST_THUNK_LIMIT 0x7FFD0000u

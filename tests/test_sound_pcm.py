@@ -36,6 +36,25 @@ int main(void)
     sound_pcm_probe probe;
     int16_t out[512 * 2];
     uint32_t note = 0;
+    /* More voices than the former 256 limit, the last one audible. */
+    sound_pcm_reset();
+    {
+        static int16_t pcm[2000];
+        static uint32_t ids[600];
+        for (int i = 0; i < 2000; ++i) pcm[i] = 10000;
+        for (int i = 0; i < 600; ++i) if (!(ids[i] = sound_pcm_voice_open(pcm, sizeof pcm, 48000, 2, 16, 0))) return 70;
+        sound_pcm_probe_read(&probe);
+        if (probe.voices != 600) return 71;
+        sound_pcm_voice_play(ids[599], 1);
+        if (render(0, out, 8) != 1 || !out[0]) return 72;
+        for (int i = 0; i < 600; ++i) if (i != 300) sound_pcm_voice_close(ids[i]);
+        sound_pcm_probe_read(&probe);
+        if (probe.voices != 1 || probe.playing) return 73;
+        sound_pcm_voice_play(ids[300], 1);
+        if (render(0, out, 8) != 1 || !out[0]) return 74;
+        sound_pcm_voice_close(ids[300]);
+        if (render(0, out, 8) != 0) return 75;
+    }
     sound_pcm_reset();
     for (int i = 0; i < 16; ++i) out[i] = 9;
     if (render(0, out, 8) != 0) return 10;

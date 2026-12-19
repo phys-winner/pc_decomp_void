@@ -152,6 +152,21 @@ def round2_replay_tests():
     l=checked();a=next(CS.disasm(bytes.fromhex('6766f730'),0x401000));l.lift_instruction(a)
     b=decode('pmuludq xmm0,xmmword ptr [edi]',0x401004)
     code='\n'.join(l.lift_instruction(b));assert 'xmm_ld(edi)' in code and '(uint16_t)' not in code;count+=1
+    l=Lifter();l._flag_state=None
+    from fix_lift32_math import consumer_templates
+    jump=consumer_templates('jb 0x401000',0x401003,None)[0]
+    wrapped=imul+'\n'+jump.replace('goto L_00401000;', '{ RECOMP_BACKEDGE(); goto L_00401000; }')+'\n'
+    fixed,_,_=rewrite(wrapped,'wrapped_backedge');assert rewrite(fixed,'wrapped_backedge')[2]==0;count+=1
+    for op in ('faddp','fsubp','fsubrp','fmulp','fdivp','fdivrp'):
+        code,old=codes_for(op+' st(0)',0x401000)
+        assert '_st[0] = _r; (void)fp_pop();' in code and 'g_st_i64[1]' not in code
+        for prior in old:
+            fixed,_,_=rewrite(prior+'\n','self_pop');assert fixed.strip()==code and rewrite(fixed,'self_pop')[2]==0;count+=1
+        bodies={'faddp':'_st[{j}] += _v;', 'fsubp':'_st[{j}] -= _v;', 'fsubrp':'_st[{j}] = _v - _st[{j}];', 'fmulp':'_st[{j}] *= _v;', 'fdivp':'_st[{j}] = _st[{j}] / _v;', 'fdivrp':'_st[{j}] = _v / _st[{j}];'}
+        for i in range(1,8):
+            ins=decode(op+f' st({i})',0x401000);comment=f'/* 0x00401000: {ins.mnemonic} {ins.op_str} */'
+            expected='{ g_st_i64['+str(i)+'] = 0; /* invalidate FILD shadow */ { double _v = fp_pop(); '+bodies[op].format(j=i-1)+' } '+comment+' }'
+            assert codes_for(op+f' st({i})',0x401000)[0]==expected;count+=1
     print('PASS round2 replay',count,flush=True)
     return count
 
@@ -205,6 +220,19 @@ int void_lift32_span(uintptr_t memory,unsigned bytes,unsigned write,uint32_t pc)
     return review_span_end ? emitted_guest_span(memory,bytes,write,pc) : 1;
 }
 ''')
+    for i,op in enumerate(('faddp','fsubp','fsubrp','fmulp','fdivp','fdivrp')):
+        code,_=codes_for(op+' st(0)',0x401000)
+        functions.append(f'static void emitted_r3_{i}(void){{{code}}}')
+        raw=','.join(hex(b) for b in decode(op+' st(0)',0x401000).bytes)
+        functions.append(f'''static void native_r3_{i}(double x,int64_t lower,int64_t exact,uint16_t cw,unsigned restore,uint8_t *env,int64_t *q){{
+        uint8_t before[28];
+        __asm__ volatile("fninit; fldcw %0; fildll %1"::"m"(cw),"m"(lower):"memory","st");
+        if(exact)__asm__ volatile("fildll %0"::"m"(exact):"memory","st");
+        else __asm__ volatile("fldl %0"::"m"(x):"memory","st");
+        __asm__ volatile("fnstenv (%0); .byte {raw}; fnstenv (%1)"::"r"(before),"r"(env):"memory","st");
+        if(restore)__asm__ volatile("fldenv (%0)"::"r"(before):"memory","st");
+        __asm__ volatile("fistpll (%0); fninit"::"r"(q):"memory","st");
+        }}''')
     (OUT/'math32_review.inc').write_text('\n'.join(functions))
 def scoped_forms():
     fs=[]
@@ -250,7 +278,7 @@ def arm_codegen_probe():
     for i,f in enumerate(scoped_forms()):
         code,_=codes_for(f['asm'],0x401000)
         functions.append(f'void arm_probe_{i}(void){{{code}}}')
-    for i,asm in enumerate(['pmaxsw mm0,mm1','punpcklwd mm0,mm1','punpckhwd mm0,mm1','packssdw mm0,mm1','pmaxsw mm0,qword ptr [edi]','punpcklwd mm0,qword ptr [edi]','punpckhwd mm0,qword ptr [edi]','packssdw mm0,qword ptr [edi]','fist word ptr [edi]','fistp dword ptr [edi]','fistp qword ptr [edi]','fisttp qword ptr [edi]','fscale','fnstenv [edi]','fldenv [edi]','fnsave [edi]','frstor [edi]','fninit']):
+    for i,asm in enumerate(['pmaxsw mm0,mm1','punpcklwd mm0,mm1','punpckhwd mm0,mm1','packssdw mm0,mm1','pmaxsw mm0,qword ptr [edi]','punpcklwd mm0,qword ptr [edi]','punpckhwd mm0,qword ptr [edi]','packssdw mm0,qword ptr [edi]','fist word ptr [edi]','fistp dword ptr [edi]','fistp qword ptr [edi]','fisttp qword ptr [edi]','fscale','fnstenv [edi]','fldenv [edi]','fnsave [edi]','frstor [edi]','fninit','faddp st(0)','fsubp st(0)','fsubrp st(0)','fmulp st(0)','fdivp st(0)','fdivrp st(0)']):
         code,_=codes_for(asm,0x401000)
         functions.append(f'void arm_extra_{i}(void){{{code}}}')
     source=OUT/'arm_codegen.c';obj=OUT/'arm_codegen.o'

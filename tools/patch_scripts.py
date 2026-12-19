@@ -14,8 +14,10 @@ Patches read the port's settings from the game's own Settings (its
 data\\settings.xml, the player's copy in <data>/overrides; keys Port*, which
 the activity adds with their defaults), so the game's options menu can
 change them:
-  Scripts\\player.bin            PortHeadBob 0: the walking camera's
-                                 "headbobbing" animation plays at scale 0.
+  Scripts\\player.bin            PortHeadBobScale, percent: the walking
+                                 camera's "headbobbing" animation is written
+                                 that part of the game's Scale on every tick,
+                                 so a change works at once (100: the game's).
   Scripts\\world\\main_menu.bin   PortSkipIntro 1: the opening videos are not
                                  played; the menu starts at once.
   Scripts\\ui\\main_menu.bin      the options menu gets the port's pages (a
@@ -51,6 +53,7 @@ from pathlib import Path
 import re
 import zipfile
 from contextlib import ExitStack
+from functools import lru_cache
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,8 +88,13 @@ def edition_archive(edition):
     return local
 
 
+@lru_cache(maxsize=None)
+def load_index(index_path):
+    return json.loads((ROOT / index_path).read_text(encoding="utf-8"))
+
+
 def read_entry(index_path, name):
-    index = json.loads((ROOT / index_path).read_text(encoding="utf-8"))
+    index = load_index(index_path)
     for container in index["containers"]:
         for entry in container["entries"]:
             if entry["name"].lower() == name.lower():
@@ -186,37 +194,34 @@ def patch_damage_limfa_target(module, lang):
 
 
 def patch_head_bob(module, lang):
-    """player.bin: playCameraAnimationScaled(0, "headbobbing", 1) gets the
-    scale 1 or 0 from Settings PortHeadBob."""
+    """player.bin: the walking state starts the "headbobbing" camera animation
+    once and then writes its Scale (a weight of 0..0.5 that rises on the ground
+    and falls in the air) on every tick, so a scale given at the start lasts one
+    frame. The written Scale is the weight times Settings PortHeadBobScale / 100
+    (0: no bob; 100: the original one). The weight itself, the animation's Speed and the other camera animations stay."""
     rows = rows_of(module)
-    for i, r in enumerate(rows):
-        if r.get("symbol") != "playCameraAnimationScaled" or r["opcode"] != 71:
-            continue
-        seq = rows[i:i + 5]
-        if not (seq[1]["opcode"] == 1 and seq[2]["opcode"] == 3 and seq[2].get("text") == "headbobbing"
-                and seq[3]["opcode"] == 1 and seq[3]["operands"] == [1] and seq[4]["opcode"] == 57):
-            continue
-        base = r["register"]
-        assert [s["register"] for s in seq[:4]] == [base, base + 1, base + 2, base + 3]
-        original = bytes(module.code)
-        start, resume = r["offset"], seq[4]["offset"]
-        head = original[start:seq[3]["offset"]]   # op71, op1, op3: the call's target and first arguments
-        a = Assembler(module)
-        a.get_setting("PortHeadBob", base, "asBool")
-        a.emit(55, base, "off")
-        a.clear(base)
-        a.raw(head)
-        a.integer(base + 3, 1)
-        a.emit(54, 0, resume)
-        a.label("off")
-        a.clear(base)
-        a.raw(head)
-        a.emit(2, base + 3, struct.unpack("<I", struct.pack("<f", 0.0))[0])
-        a.emit(54, 0, resume)
-        tramp = append(module, a)
-        jump_patch(module, original, start, 8, tramp)
-        return dict(sites=[hex(start)], trampoline=hex(tramp))
-    raise ValueError("player.bin: the headbobbing call was not found")
+    start = next(i for i, r in enumerate(rows) if r["opcode"] == 3 and r.get("text") == "headbobbing")
+    i = next(i for i in range(start, len(rows)) if rows[i]["opcode"] == 62 and rows[i].get("symbol") == "Scale")
+    # r5 = weight (r1); r6 = animation (r0); r6.Scale = r5; clear r6; next tick
+    weight, target, store, clear, loop = rows[i - 2:i + 3]
+    assert (weight["opcode"], weight["register"], weight["operands"]) == (10, 1, [5])
+    assert (target["opcode"], target["register"], target["operands"]) == (10, 0, [6])
+    assert store["register"] == 6 and store["operands"][0] == 5
+    assert (clear["opcode"], clear["register"], loop["opcode"]) == (74, 6, 54)
+    original = bytes(module.code)
+    site, resume = weight["offset"], target["offset"]
+    a = Assembler(module)
+    # r5 = setting / 100 * weight; r6 is free here (the next instruction fills it).
+    a.get_setting("PortHeadBobScale", 5, "asFloat")
+    a.emit(2, 6, struct.unpack("<I", struct.pack("<f", 100.0))[0])
+    a.emit(39, 5)
+    a.move(1, 6)
+    a.emit(38, 5)
+    a.clear(6)
+    a.emit(54, 0, resume)
+    tramp = append(module, a)
+    jump_patch(module, original, site, resume - site, tramp)
+    return dict(sites=[hex(site)], trampoline=hex(tramp))
 
 
 def patch_boot_location(module, lang):
@@ -803,9 +808,24 @@ for name, patch in TOUCH_PATCHES + READABILITY_PATCHES + [('Scripts\\world\\worl
         PATCHES[match] = (name, combined_patch(PATCHES[match][1], patch))
 
 
+def edition_fonts(index_path):
+    """The bitmap fonts (fontmain_<px>.ft) of an edition whose archives are extracted."""
+    index = json.loads((ROOT / index_path).read_text(encoding="utf-8"))
+    container = next(c for c in index["containers"] if c["name"] == "Textures.vfs")
+    fonts = []
+    with (ROOT / index["source"].replace("\\", "/") / "Textures.vfs").open("rb") as stream:
+        for entry in container["entries"]:
+            if re.fullmatch(r"Textures\\Fonts\\fontmain_\d+\.ft", entry["name"], re.I):
+                stream.seek(entry["offset"])
+                fonts.append(stream.read(entry["size"]))
+    assert fonts, index_path
+    return fonts
+
+
 def localized_menus(entries):
     """Keep original game strings; localize the port's added options independently."""
     from patch_options import TEXTS
+    from port_fonts import western_letters
     name = "Scripts\\ui\\main_menu.bin"
     patch = next(p for path, p in PATCHES if path == name)
     entries = [e for e in entries if not (e["path"] == name and e.get("ui_language"))
@@ -816,6 +836,8 @@ def localized_menus(entries):
                    key=lambda e: e["offset"])
     assert len(fonts) == 22
     font_entries = []
+    # The Russian font draws U+00C0..U+00FF as Cyrillic: German and Polish need their own.
+    german = edition_fonts("research/vfs-index.german.json")
     with ExitStack() as stack:
         source = Path(index["source"]) / "Textures.vfs"
         if source.is_file():
@@ -829,6 +851,7 @@ def localized_menus(entries):
             assert len(payload) == font["size"]
             height, _, glyphs = struct.unpack_from("<3I", payload)
             assert height > 0 and glyphs > 1000
+            payload = western_letters(payload, german)
             path = font["name"].replace("fontmain_", "portfont_")
             file = "port-fonts/" + path.rsplit("\\", 1)[-1]
             out = OUT / file
@@ -863,6 +886,22 @@ def localized_menus(entries):
     return entries
 
 
+def unavailable_entries(previous, entries):
+    """Entries of the previous index whose original file the archive does not
+    have (a copy without the 22 kHz sounds): their patched files stay as built."""
+    made = {(e["path"], e["original_sha256"], e.get("ui_language")) for e in entries}
+    names = {path: {e["name"].lower() for c in load_index(path)["containers"] for e in c["entries"]}
+             for path in {e["index"] for e in previous} if (ROOT / path).is_file()}
+    for e in previous:
+        if (e["path"], e["original_sha256"], e.get("ui_language")) in made or "\\" not in e["path"]:
+            continue
+        if e.get("source", e["path"]).lower() in names.get(e["index"], ()):
+            continue
+        assert hashlib.sha256((OUT / e["file"]).read_bytes()).hexdigest() == e["sha256"], e["file"]
+        print(f"{e['index']}: {e['path']} {e['original_sha256'][:12]} kept, its original is not in the archive")
+        yield e
+
+
 def main():
     if not any(index_source_ready(path) for path in INDEXES):
         # Regenerating now would drop every entry whose source is missing and ship unpatched scripts.
@@ -871,11 +910,16 @@ def main():
             raise SystemExit("build/overrides/index.json is empty: restore it from a packaged APK or supply the game sources")
         print(f"no game source is present: {len(kept)} existing overrides are kept as they are")
         return
+    skipped = [path for path in INDEXES if not index_source_ready(path)]
+    if skipped and "--menus-only" not in sys.argv:
+        # A skipped edition loses its index entries: 0.6-dev shipped the German files but no German entry.
+        raise SystemExit(f"no source for {', '.join(skipped)}: run tools/prepare_override_inputs.py --archives DIR")
     if "--menus-only" in sys.argv:
         entries = localized_menus(json.loads((OUT / "index.json").read_text(encoding="utf-8")))
         (OUT / "index.json").write_text(json.dumps(entries, indent=2), encoding="utf-8")
         return
     entries = []
+    previous = json.loads((OUT / "index.json").read_text(encoding="utf-8")) if (OUT / "index.json").is_file() else []
     # The early options keep the Java panel; original video/shadow controls stay.
     legacy_patches = [(path, patch) for path, patch in PATCHES
                       if path != 'Scripts\\ui\\hud.bin']
@@ -994,6 +1038,7 @@ def main():
         if index_source_ready(index_path):
             export_mobile_gestures(index_path, OUT / 'mobile-icons' / lang, read_entry, dds_rgba)
     entries = localized_menus(entries)
+    entries += list(unavailable_entries(previous, entries))
     (OUT / "index.json").write_text(json.dumps(entries, indent=2), encoding="utf-8")
     print(f"{len(entries)} patched files in {OUT}")
 

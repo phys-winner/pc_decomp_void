@@ -84,7 +84,7 @@ def main():
             p.write_text(driver)
             executable = p.with_suffix('.exe')
             command = [str(CLANG), '--target=x86_64-pc-windows-msvc', '-fuse-ld=link', '-O2', '-std=c11',
-                '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-DRECOMP_TRACE', '-DRECOMP_YIELD_EVERY=1',
+                '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-Iandroid/runtime', '-DRECOMP_TRACE', '-DRECOMP_YIELD_EVERY=1',
                 *(['-DRECOMP_LOCAL_REGS'] if local else []), *(['-DRECOMP_PLAIN_MEMORY'] if plain else []),
                 str(p), '-o', str(executable)]
             compiled = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)

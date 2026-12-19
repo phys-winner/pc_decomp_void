@@ -6,6 +6,7 @@
 uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi, g_fs_base, g_gs_base, g_cur_func;
 ptrdiff_t g_mem_base;
 double g_st[8]; int64_t g_st_i64[8]; int g_fp_top; uint16_t g_fpu_cw;
+uint16_t g_fpu_sw, g_fpu_tw=0xffff; unsigned g_fpu_top_bias;
 uint16_t g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;
 uint64_t g_mm[8]; xmm_t g_xmm[8]; uint32_t g_mxcsr;
 uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
@@ -51,8 +52,14 @@ static int physics_native_enabled;
 typedef struct {
     uint32_t regs[8], flags[4], mxcsr, current, backedges;
     xmm_t xmm[8]; uint64_t mm[8]; double st[8]; int64_t shadow[8];
-    int top, comparison; uint16_t cw;
+    int top, comparison; uint16_t cw, sw, tw; unsigned top_bias;
 } snapshot;
+
+/* Tags that agree with a logical depth: ST(0)..ST(depth-1) occupied, the rest empty. */
+static void consistent_tags(unsigned bias, unsigned status) {
+    g_fpu_top_bias=bias&7; g_fpu_sw=(uint16_t)(status&0x827fu); g_fpu_tw=0xffff;
+    for(int i=0;i<g_fp_top;i++) g_fpu_tw&=(uint16_t)~(3u<<(2*((g_fpu_top_bias-(unsigned)g_fp_top+(unsigned)i)&7)));
+}
 
 static snapshot state(void) {
     snapshot s = {0};
@@ -61,6 +68,7 @@ static snapshot state(void) {
     memcpy(s.regs,regs,sizeof regs); memcpy(s.flags,flags,sizeof flags);
     memcpy(s.xmm,g_xmm,sizeof g_xmm); memcpy(s.mm,g_mm,sizeof g_mm);
     memcpy(s.st,g_st,sizeof g_st); memcpy(s.shadow,g_st_i64,sizeof g_st_i64);
+    s.sw=g_fpu_sw; s.tw=g_fpu_tw; s.top_bias=g_fpu_top_bias;
     s.top=g_fp_top; s.cw=g_fpu_cw; s.mxcsr=g_mxcsr; s.current=g_cur_func;
     s.backedges=g_backedges; s.comparison=void_fpu_cmp;
     return s;
@@ -72,6 +80,7 @@ static void restore(snapshot s) {
     g_flag_k=s.flags[0]; g_flag_a=s.flags[1]; g_flag_b=s.flags[2]; g_flag_cf=s.flags[3];
     memcpy(g_xmm,s.xmm,sizeof g_xmm); memcpy(g_mm,s.mm,sizeof g_mm);
     memcpy(g_st,s.st,sizeof g_st); memcpy(g_st_i64,s.shadow,sizeof g_st_i64);
+    g_fpu_sw=s.sw; g_fpu_tw=s.tw; g_fpu_top_bias=s.top_bias;
     g_fp_top=s.top; g_fpu_cw=s.cw; g_mxcsr=s.mxcsr; g_cur_func=s.current;
     g_backedges=s.backedges; void_fpu_cmp=s.comparison;
 }
@@ -113,7 +122,7 @@ static void initialize(unsigned kind) {
         g_mm[i]=((uint64_t)random32()<<32)|random32();g_st[i]=random_float();
         g_st_i64[i]=(int64_t)(((uint64_t)random32()<<32)|random32());
     }
-    g_fp_top=random32()%9;g_fpu_cw=0x7f|((random32()%4)<<10)|((random32()%3)<<8);
+    g_fp_top=random32()%9;consistent_tags(random32(),random32());g_fpu_cw=0x7f|((random32()%4)<<10)|((random32()%3)<<8);
     g_mxcsr=0x1f80;g_cur_func=random32();g_backedges=0;void_fpu_cmp=random32()%8;
     MEM32(SP)=0x30000000;
     uint32_t vectors[5]={BASE+0x1000,BASE+0x1100,BASE+0x1200,BASE+0x1300,BASE+0x1400};

@@ -1,19 +1,19 @@
 # The Void — static recompilation workspace
 
-Current Android version: **0.6-dev** (`versionCode=9`). See
+Current Android version: **1.0-release** (`versionCode=10`). See
 [CHANGELOG.md](CHANGELOG.md) for release notes. Versions use
-`0.<minor>[.<patch>]-dev`; the Android `versionCode` increases with each release.
+`<major>.<minor>[.<patch>]-release` (development builds up to 0.6 used `-dev`); the Android `versionCode` increases with each release.
 Both fields are set in `android/app/AndroidManifest.xml`; rebuilding does not
 increment them.
 
-The 0.6-dev APK is built from the current sources for both The Void (2009) and
+The 1.0-release APK is built from the current sources for both The Void (2009) and
 Tension (2008), using the existing update certificate. The signed artifact and
 its SHA-256 sidecar are stored in `pub/`; the release receipt is
-`pub/the-void-0.6-dev.md`. It requires ARM64 Android 8.0 (API 26) or newer,
+`pub/the-void-1.0-release.md`. It requires ARM64 Android 8.0 (API 26) or newer,
 at least 4 GB of RAM, and the player's original game data.
 The launcher offers OpenGL ES only (`android/port.json`); Vulkan is experimental.
 The device results below describe earlier development candidates, not a new
-0.6-dev device acceptance run.
+1.0-release device acceptance run.
 
 On the test e-ink tablet (Onyx Boox Galileo 3: Android 11, Adreno 610, 2.69 GB RAM),
 2009 reached control, movement and normal quit. The controlled r6 start-scene
